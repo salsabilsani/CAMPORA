@@ -1,0 +1,1 @@
+// Interaksi antarmuka CAMPORA.
