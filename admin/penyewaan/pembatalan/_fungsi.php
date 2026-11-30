@@ -1,16 +1,84 @@
 <?php
 declare(strict_types=1);
 
-date_default_timezone_set('Asia/Jakarta');
-
 $root = dirname(__DIR__, 3);
 require_once $root . '/includes/akses.php';
 
-$admin = wajibRole($koneksi, ['admin']);
-
+date_default_timezone_set('Asia/Jakarta');
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 
-if (empty($_SESSION['csrf_pembatalan'])) {
+function pbQuery(
+    mysqli $db,
+    string $sql,
+    string $tipe = '',
+    array $parameter = []
+): mysqli_stmt {
+    $stmt = $db->prepare($sql);
+
+    if ($tipe !== '') {
+        $stmt->bind_param($tipe, ...$parameter);
+    }
+
+    $stmt->execute();
+
+    return $stmt;
+}
+
+function pbRows(
+    mysqli $db,
+    string $sql,
+    string $tipe = '',
+    array $parameter = []
+): array {
+    $stmt = pbQuery($db, $sql, $tipe, $parameter);
+    $hasil = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+
+    return $hasil;
+}
+
+/*
+ * Konteks staf hanya ditetapkan oleh file PHP staf.
+ * Tidak dibaca dari parameter GET atau POST.
+ */
+$konteksStaf =
+    defined('CAMPORA_PEMBATALAN_STAF')
+    && CAMPORA_PEMBATALAN_STAF === true;
+
+$idLogin = (int) ($_SESSION['pengguna']['id_pengguna'] ?? 0);
+
+$akunAktif = pbRows(
+    $koneksi,
+    'SELECT id_pengguna
+     FROM pengguna
+     WHERE id_pengguna = ? AND aktif = 1',
+    'i',
+    [$idLogin]
+);
+
+if (!$akunAktif) {
+    unset($_SESSION['pengguna'], $_SESSION['auth_token']);
+    session_regenerate_id(true);
+
+    header('Location: /campora/auth/login.php', true, 303);
+    exit;
+}
+
+/*
+ * Nama variabel $admin dipertahankan agar sesuai dengan
+ * proses_terima.php dan proses_tolak.php yang sudah ada.
+ * Nilainya selalu akun petugas yang sedang login.
+ */
+$admin = wajibRole(
+    $koneksi,
+    $konteksStaf ? ['staff'] : ['admin']
+);
+
+if (
+    !isset($_SESSION['csrf_pembatalan'])
+    || !is_string($_SESSION['csrf_pembatalan'])
+    || $_SESSION['csrf_pembatalan'] === ''
+) {
     $_SESSION['csrf_pembatalan'] = bin2hex(random_bytes(32));
 }
 
@@ -29,7 +97,8 @@ function pbTanggal(?string $nilai): string
         return '—';
     }
 
-    return (new DateTimeImmutable($nilai))->format('d/m/Y H:i') . ' WIB';
+    return (new DateTimeImmutable($nilai))
+        ->format('d/m/Y H:i \W\I\B');
 }
 
 function pbRupiah($nilai): string
@@ -44,8 +113,8 @@ function pbLabelStatus(string $status): string
         'confirmed' => 'Disetujui',
         'ditolak_admin' => 'Ditolak admin',
         'cancelled' => 'Dibatalkan',
-        'diambil' => 'Diambil',
-        'pengembalian' => 'Pengembalian',
+        'diambil' => 'Sedang disewa',
+        'pengembalian' => 'Proses pengembalian',
         'selesai' => 'Selesai',
         'pending' => 'Menunggu keputusan',
         'approved' => 'Diterima',
@@ -74,15 +143,14 @@ function pbWajibPost(): void
         exit;
     }
 
-    $token = $_POST['csrf_token'] ?? null;
+    $tokenForm = $_POST['csrf_token'] ?? null;
     $tokenSesi = $_SESSION['csrf_pembatalan'] ?? null;
 
     if (
-        !is_string($token)
+        !is_string($tokenForm)
         || !is_string($tokenSesi)
-        || $token === ''
         || $tokenSesi === ''
-        || !hash_equals($tokenSesi, $token)
+        || !hash_equals($tokenSesi, $tokenForm)
     ) {
         pbKembali(
             'error',
@@ -97,7 +165,9 @@ function pbInput(): array
     $catatan = $_POST['catatan'] ?? '';
 
     if (!is_string($id) || !is_string($catatan)) {
-        throw new DomainException('Format data pengajuan tidak valid.');
+        throw new DomainException(
+            'Format data pengajuan tidak valid.'
+        );
     }
 
     $idPengajuan = filter_var(
@@ -113,7 +183,9 @@ function pbInput(): array
     $catatan = trim($catatan);
 
     if (strlen($catatan) > 4000) {
-        throw new DomainException('Catatan keputusan terlalu panjang.');
+        throw new DomainException(
+            'Catatan keputusan terlalu panjang.'
+        );
     }
 
     return [
@@ -140,8 +212,8 @@ function pbTransaksi(mysqli $koneksi, callable $proses): void
                 $koneksi->rollback();
             } catch (Throwable $rollbackError) {
                 error_log(
-                    'CAMPORA rollback pembatalan: ' .
-                    $rollbackError->getMessage()
+                    'CAMPORA rollback pembatalan: '
+                    . $rollbackError->getMessage()
                 );
             }
         }
@@ -150,110 +222,126 @@ function pbTransaksi(mysqli $koneksi, callable $proses): void
             pbKembali('error', $e->getMessage());
         }
 
-        error_log('CAMPORA pembatalan: ' . $e->getMessage());
+        error_log(
+            'CAMPORA pembatalan: ' . $e->getMessage()
+        );
 
         pbKembali(
             'error',
-            'Terjadi kendala saat menyimpan keputusan. Muat ulang halaman lalu coba lagi.'
+            'Keputusan belum dapat disimpan. '
+            . 'Muat ulang halaman dan periksa status sebelum mencoba kembali.'
         );
     }
 
     pbKembali('berhasil', $pesan);
 }
 
-/*
- * Kunci reservasi terlebih dahulu agar keputusan pembatalan
- * tersinkron dengan proses pengambilan dan persetujuan.
- */
 function pbKunci(mysqli $koneksi, int $idPengajuan): array
 {
-    $stmt = $koneksi->prepare("
-        SELECT id_reservasi
-        FROM pengajuan_pembatalan
-        WHERE id_pengajuan = ?
-    ");
-    $stmt->bind_param('i', $idPengajuan);
-    $stmt->execute();
-    $asal = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
+    /*
+     * Pembacaan awal hanya untuk menemukan reservasi.
+     * Pengajuan dibaca ulang dengan kunci setelah reservasi dikunci.
+     */
+    $hasil = pbRows(
+        $koneksi,
+        'SELECT id_reservasi
+         FROM pengajuan_pembatalan
+         WHERE id_pengajuan = ?',
+        'i',
+        [$idPengajuan]
+    );
+
+    $asal = $hasil[0] ?? null;
 
     if (!$asal) {
-        throw new DomainException('Pengajuan pembatalan tidak ditemukan.');
+        throw new DomainException(
+            'Pengajuan pembatalan tidak ditemukan.'
+        );
     }
 
     $idReservasi = (int) $asal['id_reservasi'];
 
-    $stmt = $koneksi->prepare("
-        SELECT
+    $hasil = pbRows(
+        $koneksi,
+        "SELECT
             id_reservasi,
             kode_booking,
             nama_kontak,
             status_reservasi,
             dibuat_pada,
             diambil_pada
-        FROM reservasi
-        WHERE id_reservasi = ?
-        FOR UPDATE
-    ");
-    $stmt->bind_param('i', $idReservasi);
-    $stmt->execute();
-    $reservasi = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
+         FROM reservasi
+         WHERE id_reservasi = ?
+         FOR UPDATE",
+        'i',
+        [$idReservasi]
+    );
+
+    $reservasi = $hasil[0] ?? null;
 
     if (!$reservasi) {
         throw new DomainException('Pesanan tidak ditemukan.');
     }
 
-    $stmt = $koneksi->prepare("
-        SELECT *
-        FROM pengajuan_pembatalan
-        WHERE id_reservasi = ?
-        ORDER BY id_pengajuan
-        FOR UPDATE
-    ");
-    $stmt->bind_param('i', $idReservasi);
-    $stmt->execute();
+    $daftarPengajuan = pbRows(
+        $koneksi,
+        "SELECT
+            id_pengajuan,
+            id_reservasi,
+            alasan_user,
+            diajukan_pada,
+            status_pengajuan
+         FROM pengajuan_pembatalan
+         WHERE id_reservasi = ?
+         ORDER BY id_pengajuan
+         FOR UPDATE",
+        'i',
+        [$idReservasi]
+    );
+
     $pengajuan = null;
 
-    foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $baris) {
+    foreach ($daftarPengajuan as $baris) {
         if ((int) $baris['id_pengajuan'] === $idPengajuan) {
             $pengajuan = $baris;
         }
     }
-    $stmt->close();
 
-    if (!$pengajuan || $pengajuan['status_pengajuan'] !== 'pending') {
+    if (
+        !$pengajuan
+        || $pengajuan['status_pengajuan'] !== 'pending'
+    ) {
         throw new DomainException(
-            'Pengajuan sudah diproses atau tidak tersedia. Muat ulang halaman.'
+            'Pengajuan sudah diproses atau tidak tersedia. '
+            . 'Muat ulang halaman.'
         );
     }
 
-    $stmt = $koneksi->prepare("
-        SELECT id_pembayaran, nominal, status_pembayaran
-        FROM pembayaran
-        WHERE id_reservasi = ?
-        FOR UPDATE
-    ");
-    $stmt->bind_param('i', $idReservasi);
-    $stmt->execute();
-    $pembayaran = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
+    $hasil = pbRows(
+        $koneksi,
+        "SELECT id_pembayaran, nominal, status_pembayaran
+         FROM pembayaran
+         WHERE id_reservasi = ?
+         FOR UPDATE",
+        'i',
+        [$idReservasi]
+    );
 
+    $pembayaran = $hasil[0] ?? null;
     $refund = null;
 
     if ($pembayaran) {
-        $idPembayaran = (int) $pembayaran['id_pembayaran'];
+        $hasil = pbRows(
+            $koneksi,
+            "SELECT id_refund
+             FROM refund
+             WHERE id_pembayaran = ?
+             FOR UPDATE",
+            'i',
+            [(int) $pembayaran['id_pembayaran']]
+        );
 
-        $stmt = $koneksi->prepare("
-            SELECT id_refund
-            FROM refund
-            WHERE id_pembayaran = ?
-            FOR UPDATE
-        ");
-        $stmt->bind_param('i', $idPembayaran);
-        $stmt->execute();
-        $refund = $stmt->get_result()->fetch_assoc();
-        $stmt->close();
+        $refund = $hasil[0] ?? null;
     }
 
     return [
@@ -272,24 +360,19 @@ function pbLog(
     string $ringkasan,
     string $waktu
 ): void {
-    $stmt = $koneksi->prepare("
-        INSERT INTO log_aktivitas (
+    $stmt = pbQuery(
+        $koneksi,
+        "INSERT INTO log_aktivitas (
             id_pelaku,
             aksi,
             jenis_objek,
             id_objek,
             ringkasan,
             dibuat_pada
-        ) VALUES (?, ?, 'reservasi', ?, ?, ?)
-    ");
-    $stmt->bind_param(
+         ) VALUES (?, ?, 'reservasi', ?, ?, ?)",
         'isiss',
-        $idAdmin,
-        $aksi,
-        $idReservasi,
-        $ringkasan,
-        $waktu
+        [$idAdmin, $aksi, $idReservasi, $ringkasan, $waktu]
     );
-    $stmt->execute();
+
     $stmt->close();
 }
