@@ -1,49 +1,106 @@
 <?php
 declare(strict_types=1);
 
-date_default_timezone_set('Asia/Jakarta');
-
 $root = dirname(__DIR__, 3);
 require_once $root . '/includes/akses.php';
 
-$admin = wajibRole($koneksi, ['admin']);
-$idAdmin = (int) $admin['id_pengguna'];
-
+date_default_timezone_set('Asia/Jakarta');
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 
-$kembali = static function (
-    string $jenis,
-    string $pesan
-): void {
-    $kunci = $jenis === 'berhasil'
-        ? 'pemeriksaan_berhasil'
-        : 'pemeriksaan_error';
+function ipQuery(
+    mysqli $db,
+    string $sql,
+    string $tipe = '',
+    array $parameter = []
+): mysqli_stmt {
+    $stmt = $db->prepare($sql);
 
-    $_SESSION[$kunci] = $pesan;
+    if ($tipe !== '') {
+        $stmt->bind_param($tipe, ...$parameter);
+    }
+
+    $stmt->execute();
+
+    return $stmt;
+}
+
+function ipRows(
+    mysqli $db,
+    string $sql,
+    string $tipe = '',
+    array $parameter = []
+): array {
+    $stmt = ipQuery($db, $sql, $tipe, $parameter);
+    $hasil = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+
+    return $hasil;
+}
+
+function ipKembali(string $jenis, string $pesan): void
+{
+    $_SESSION[
+        $jenis === 'berhasil'
+            ? 'pemeriksaan_berhasil'
+            : 'pemeriksaan_error'
+    ] = $pesan;
 
     header('Location: index.php', true, 303);
     exit;
-};
+}
+
+function ipHarusSatu(mysqli_stmt $stmt): void
+{
+    $jumlah = $stmt->affected_rows;
+    $stmt->close();
+
+    if ($jumlah !== 1) {
+        throw new DomainException(
+            'Data unit berubah saat diproses. Muat ulang halaman.'
+        );
+    }
+}
+
+/*
+ * Gunakan alamat login absolut untuk folder bertingkat.
+ */
+$idLogin = (int) ($_SESSION['pengguna']['id_pengguna'] ?? 0);
+
+$akunAktif = ipRows(
+    $koneksi,
+    'SELECT id_pengguna
+     FROM pengguna
+     WHERE id_pengguna = ? AND aktif = 1',
+    'i',
+    [$idLogin]
+);
+
+if (!$akunAktif) {
+    unset($_SESSION['pengguna'], $_SESSION['auth_token']);
+    session_regenerate_id(true);
+
+    header('Location: /campora/auth/login.php', true, 303);
+    exit;
+}
+
+$petugas = wajibRole($koneksi, ['admin', 'staff']);
+$idPetugas = (int) $petugas['id_pengguna'];
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     header('Location: index.php', true, 303);
     exit;
 }
 
-/*
- * Validasi token dan format permintaan.
- */
-$token = $_POST['csrf_token'] ?? null;
+$tokenForm = $_POST['csrf_token'] ?? null;
 $tokenSesi = $_SESSION['csrf_pemeriksaan'] ?? null;
 
 if (
-    !is_string($token)
+    !is_string($tokenForm)
     || !is_string($tokenSesi)
-    || $token === ''
     || $tokenSesi === ''
-    || !hash_equals($tokenSesi, $token)
+    || !hash_equals($tokenSesi, $tokenForm)
 ) {
-    $kembali(
+    ipKembali(
         'error',
         'Token keamanan tidak valid. Muat ulang halaman lalu coba lagi.'
     );
@@ -52,17 +109,14 @@ if (
 $kodeBooking = $_POST['kode_booking'] ?? null;
 $inputUnit = $_POST['unit'] ?? null;
 
-if (
-    !is_string($kodeBooking)
-    || !is_array($inputUnit)
-) {
-    $kembali('error', 'Format data pemeriksaan tidak valid.');
+if (!is_string($kodeBooking) || !is_array($inputUnit)) {
+    ipKembali('error', 'Format data pemeriksaan tidak valid.');
 }
 
 $kodeBooking = trim($kodeBooking);
 
 if ($kodeBooking === '' || strlen($kodeBooking) > 40) {
-    $kembali('error', 'Kode pesanan tidak valid.');
+    ipKembali('error', 'Kode pesanan tidak valid.');
 }
 
 $pilihan = [];
@@ -70,29 +124,42 @@ $pilihan = [];
 foreach ($inputUnit as $idDetail => $input) {
     $idTeks = (string) $idDetail;
 
-    if (
-        !ctype_digit($idTeks)
-        || (int) $idDetail < 1
-        || !is_array($input)
-    ) {
-        $kembali('error', 'Daftar unit pemeriksaan tidak valid.');
+    if (!ctype_digit($idTeks) || !is_array($input)) {
+        ipKembali('error', 'Daftar unit pemeriksaan tidak valid.');
+    }
+
+    $id = filter_var(
+        $idTeks,
+        FILTER_VALIDATE_INT,
+        ['options' => ['min_range' => 1]]
+    );
+
+    if ($id === false) {
+        ipKembali('error', 'Identitas unit pemeriksaan tidak valid.');
     }
 
     $hasil = $input['hasil'] ?? null;
     $catatan = $input['catatan'] ?? '';
 
     if (!is_string($hasil) || !is_string($catatan)) {
-        $kembali('error', 'Format hasil atau catatan tidak valid.');
+        ipKembali('error', 'Format hasil atau catatan tidak valid.');
     }
 
     $hasil = trim($hasil);
     $catatan = trim($catatan);
 
+    if (strlen($catatan) > 4000) {
+        ipKembali('error', 'Catatan pemeriksaan terlalu panjang.');
+    }
+
+    /*
+     * Hasil kosong berarti unit belum diperiksa pada penyimpanan ini.
+     */
     if ($hasil === '') {
         if ($catatan !== '') {
-            $kembali(
+            ipKembali(
                 'error',
-                'Pilih hasil pemeriksaan untuk setiap unit yang diberi catatan.'
+                'Pilih hasil pemeriksaan untuk unit yang diberi catatan.'
             );
         }
 
@@ -100,63 +167,59 @@ foreach ($inputUnit as $idDetail => $input) {
     }
 
     if (!in_array($hasil, ['layak', 'rusak'], true)) {
-        $kembali('error', 'Hasil pemeriksaan tidak dikenali.');
+        ipKembali('error', 'Hasil pemeriksaan tidak dikenali.');
     }
 
     if ($hasil === 'rusak' && $catatan === '') {
-        $kembali(
+        ipKembali(
             'error',
             'Catatan kerusakan wajib diisi untuk hasil Rusak.'
         );
     }
 
-    if (strlen($catatan) > 4000) {
-        $kembali('error', 'Catatan pemeriksaan terlalu panjang.');
-    }
-
-    $id = (int) $idDetail;
-
     if (isset($pilihan[$id])) {
-        $kembali('error', 'Ada unit pemeriksaan yang dikirim berulang.');
+        ipKembali('error', 'Ada unit pemeriksaan yang dikirim berulang.');
     }
 
-    $pilihan[$id] = [
+    $pilihan[(int) $id] = [
         'hasil' => $hasil,
         'catatan' => $catatan,
     ];
 }
 
 if ($pilihan === []) {
-    $kembali(
+    ipKembali(
         'error',
         'Pilih hasil pemeriksaan untuk minimal satu unit.'
     );
 }
 
 $transaksiAktif = false;
+$jumlahLayak = 0;
+$jumlahRusak = 0;
+$jumlahLayakNonaktif = 0;
+$jumlahBelumKembali = 0;
+$jumlahBelumDiperiksa = 0;
+$pesananSelesai = false;
 
 try {
     $koneksi->begin_transaction();
     $transaksiAktif = true;
 
     /*
-     * Kunci pesanan terlebih dahulu.
+     * Kunci reservasi lebih dahulu, sama seperti proses penerimaan.
      */
-    $stmt = $koneksi->prepare("
-        SELECT
-            id_reservasi,
-            status_reservasi,
-            batas_kembali
-        FROM reservasi
-        WHERE kode_booking = ?
-        LIMIT 1
-        FOR UPDATE
-    ");
+    $hasil = ipRows(
+        $koneksi,
+        "SELECT id_reservasi, status_reservasi, batas_kembali
+         FROM reservasi
+         WHERE kode_booking = ?
+         FOR UPDATE",
+        's',
+        [$kodeBooking]
+    );
 
-    $stmt->bind_param('s', $kodeBooking);
-    $stmt->execute();
-    $pesanan = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
+    $pesanan = $hasil[0] ?? null;
 
     if (!$pesanan) {
         throw new DomainException('Pesanan tidak ditemukan.');
@@ -164,28 +227,27 @@ try {
 
     if ($pesanan['status_reservasi'] !== 'pengembalian') {
         throw new DomainException(
-            'Pesanan ini tidak sedang dalam proses pengembalian.'
+            'Pesanan tidak sedang dalam proses pengembalian.'
         );
     }
 
     $idReservasi = (int) $pesanan['id_reservasi'];
 
-    $stmt = $koneksi->prepare("
-        SELECT
+    $hasil = ipRows(
+        $koneksi,
+        "SELECT
             id_pengembalian,
             status_pengembalian,
             waktu_akhir_denda,
             total_denda
-        FROM pengembalian
-        WHERE id_reservasi = ?
-        LIMIT 1
-        FOR UPDATE
-    ");
+         FROM pengembalian
+         WHERE id_reservasi = ?
+         FOR UPDATE",
+        'i',
+        [$idReservasi]
+    );
 
-    $stmt->bind_param('i', $idReservasi);
-    $stmt->execute();
-    $pengembalian = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
+    $pengembalian = $hasil[0] ?? null;
 
     if (!$pengembalian) {
         throw new DomainException(
@@ -201,36 +263,30 @@ try {
         )
     ) {
         throw new DomainException(
-            'Pemeriksaan pesanan ini sudah selesai.'
+            'Pemeriksaan pesanan ini sudah ditutup.'
         );
     }
 
     $idPengembalian = (int) $pengembalian['id_pengembalian'];
 
-    /*
-     * Kunci alokasi serta unit dalam urutan yang sama
-     * dengan proses penerimaan.
-     */
-    $stmt = $koneksi->prepare("
-        SELECT
+    $daftarAlokasi = ipRows(
+        $koneksi,
+        "SELECT
             au.id_alokasi,
             au.id_unit,
             au.dilepas_pada,
             u.kode_unit,
             u.status_fisik,
             u.dinonaktifkan_pada
-        FROM alokasi_unit AS au
-        INNER JOIN unit_alat AS u
+         FROM alokasi_unit AS au
+         INNER JOIN unit_alat AS u
             ON u.id_unit = au.id_unit
-        WHERE au.id_reservasi = ?
-        ORDER BY au.id_unit
-        FOR UPDATE
-    ");
-
-    $stmt->bind_param('i', $idReservasi);
-    $stmt->execute();
-    $daftarAlokasi = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
-    $stmt->close();
+         WHERE au.id_reservasi = ?
+         ORDER BY au.id_unit
+         FOR UPDATE",
+        'i',
+        [$idReservasi]
+    );
 
     $alokasiPerId = [];
 
@@ -238,25 +294,23 @@ try {
         $alokasiPerId[(int) $alokasi['id_alokasi']] = $alokasi;
     }
 
-    $stmt = $koneksi->prepare("
-        SELECT
+    $daftarDetail = ipRows(
+        $koneksi,
+        "SELECT
             id_detail_kembali,
             id_alokasi,
             status_penerimaan,
             diterima_pada,
             hasil_pemeriksaan,
             hilang_dikonfirmasi_pada
-        FROM detail_pengembalian
-        WHERE id_pengembalian = ?
-          AND id_reservasi = ?
-        ORDER BY id_detail_kembali
-        FOR UPDATE
-    ");
-
-    $stmt->bind_param('ii', $idPengembalian, $idReservasi);
-    $stmt->execute();
-    $daftarDetail = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
-    $stmt->close();
+         FROM detail_pengembalian
+         WHERE id_pengembalian = ?
+           AND id_reservasi = ?
+         ORDER BY id_detail_kembali
+         FOR UPDATE",
+        'ii',
+        [$idPengembalian, $idReservasi]
+    );
 
     if (
         $daftarDetail === []
@@ -270,45 +324,39 @@ try {
     $detailPerId = [];
 
     foreach ($daftarDetail as $detail) {
-        $idAlokasi = (int) $detail['id_alokasi'];
-
-        if (!isset($alokasiPerId[$idAlokasi])) {
+        if (!isset($alokasiPerId[(int) $detail['id_alokasi']])) {
             throw new DomainException(
-                'Ditemukan detail pengembalian di luar alokasi pesanan.'
+                'Ada detail pengembalian di luar alokasi pesanan.'
             );
         }
 
         $detailPerId[(int) $detail['id_detail_kembali']] = $detail;
     }
 
-    $sekarang = new DateTimeImmutable();
+    $sekarang = new DateTimeImmutable('now');
     $waktu = $sekarang->format('Y-m-d H:i:s');
 
     /*
-     * Pemeriksaan merupakan pekerjaan internal.
-     * Tidak dibatasi jam layanan serah terima.
+     * Pemeriksaan adalah pekerjaan internal.
+     * Tidak dibatasi jam layanan penyerahan/penerimaan.
      */
     foreach ($pilihan as $idDetail => $input) {
         if (!isset($detailPerId[$idDetail])) {
             throw new DomainException(
-                'Ada unit pemeriksaan yang bukan bagian dari pesanan ini.'
+                'Ada unit yang bukan bagian dari pesanan ini.'
             );
         }
 
         $detail = $detailPerId[$idDetail];
         $alokasi = $alokasiPerId[(int) $detail['id_alokasi']];
 
-        if ($detail['status_penerimaan'] !== 'diterima') {
+        if (
+            $detail['status_penerimaan'] !== 'diterima'
+            || $detail['hasil_pemeriksaan'] !== null
+        ) {
             throw new DomainException(
-                'Unit ' . $alokasi['kode_unit'] .
-                ' belum tercatat diterima.'
-            );
-        }
-
-        if ($detail['hasil_pemeriksaan'] !== null) {
-            throw new DomainException(
-                'Unit ' . $alokasi['kode_unit'] .
-                ' sudah diperiksa. Muat ulang halaman.'
+                'Unit ' . $alokasi['kode_unit']
+                . ' belum diterima atau sudah diperiksa. Muat ulang halaman.'
             );
         }
 
@@ -317,15 +365,14 @@ try {
             || $alokasi['dilepas_pada'] !== null
         ) {
             throw new DomainException(
-                'Status unit ' . $alokasi['kode_unit'] .
-                ' tidak sesuai untuk pemeriksaan.'
+                'Status unit ' . $alokasi['kode_unit']
+                . ' tidak sesuai untuk pemeriksaan.'
             );
         }
 
         if (
             $detail['diterima_pada'] === null
-            || (new DateTimeImmutable($detail['diterima_pada']))
-                ->getTimestamp() > $sekarang->getTimestamp()
+            || new DateTimeImmutable($detail['diterima_pada']) > $sekarang
         ) {
             throw new DomainException(
                 'Waktu penerimaan unit tidak valid.'
@@ -333,143 +380,106 @@ try {
         }
     }
 
-    /*
-     * Siapkan seluruh perubahan pemeriksaan.
-     */
-    $stmtDetail = $koneksi->prepare("
-        UPDATE detail_pengembalian
-        SET
-            hasil_pemeriksaan = ?,
-            diperiksa_pada = ?,
-            diperiksa_oleh = ?,
-            catatan = CONCAT_WS(
-                CHAR(10),
-                NULLIF(catatan, ''),
-                ?
-            )
-        WHERE id_detail_kembali = ?
-          AND id_pengembalian = ?
-          AND id_reservasi = ?
-          AND status_penerimaan = 'diterima'
-          AND hasil_pemeriksaan IS NULL
-    ");
-
-    $stmtUnit = $koneksi->prepare("
-        UPDATE unit_alat
-        SET
-            status_fisik = ?,
-            catatan_kondisi = ?,
-            dinonaktifkan_pada = CASE
-                WHEN ? = 'rusak'
-                    THEN COALESCE(dinonaktifkan_pada, ?)
-                ELSE dinonaktifkan_pada
-            END
-        WHERE id_unit = ?
-          AND status_fisik = 'menunggu_pemeriksaan'
-    ");
-
-    $stmtAlokasi = $koneksi->prepare("
-        UPDATE alokasi_unit
-        SET dilepas_pada = ?
-        WHERE id_alokasi = ?
-          AND id_reservasi = ?
-          AND dilepas_pada IS NULL
-    ");
-
-    $stmtKerusakan = $koneksi->prepare("
-        INSERT INTO penggantian (
-            id_detail_kembali,
-            jenis_masalah,
-            status_penggantian,
-            catatan_admin
-        ) VALUES (
-            ?,
-            'rusak',
-            'belum_selesai',
-            ?
-        )
-    ");
-
-    $jumlahLayak = 0;
-    $jumlahRusak = 0;
-    $jumlahLayakNonaktif = 0;
-
     foreach ($pilihan as $idDetail => $input) {
         $detail = $detailPerId[$idDetail];
-
         $idAlokasi = (int) $detail['id_alokasi'];
         $alokasi = $alokasiPerId[$idAlokasi];
         $idUnit = (int) $alokasi['id_unit'];
 
-        $hasil = $input['hasil'];
+        $hasilPemeriksaan = $input['hasil'];
         $catatan = $input['catatan'];
 
         $catatanPemeriksaan =
-            '[Pemeriksaan ' .
-            $sekarang->format('d/m/Y H:i') .
-            ' WIB] ' .
-            ucfirst($hasil) .
-            ($catatan !== '' ? ': ' . $catatan : '');
+            '[Pemeriksaan '
+            . $sekarang->format('d/m/Y H:i')
+            . ' WIB] '
+            . ucfirst($hasilPemeriksaan)
+            . ($catatan !== '' ? ': ' . $catatan : '');
 
-        $stmtDetail->bind_param(
+        $stmt = ipQuery(
+            $koneksi,
+            "UPDATE detail_pengembalian
+             SET
+                hasil_pemeriksaan = ?,
+                diperiksa_pada = ?,
+                diperiksa_oleh = ?,
+                catatan = CONCAT_WS(
+                    CHAR(10),
+                    NULLIF(catatan, ''),
+                    ?
+                )
+             WHERE id_detail_kembali = ?
+               AND id_pengembalian = ?
+               AND id_reservasi = ?
+               AND status_penerimaan = 'diterima'
+               AND hasil_pemeriksaan IS NULL",
             'ssisiii',
-            $hasil,
-            $waktu,
-            $idAdmin,
-            $catatanPemeriksaan,
-            $idDetail,
-            $idPengembalian,
-            $idReservasi
-        );
-
-        $stmtDetail->execute();
-
-        if ($stmtDetail->affected_rows !== 1) {
-            throw new DomainException(
-                'Hasil pemeriksaan unit berubah saat penyimpanan.'
-            );
-        }
-
-        $stmtUnit->bind_param(
-            'ssssi',
-            $hasil,
-            $catatanPemeriksaan,
-            $hasil,
-            $waktu,
-            $idUnit
-        );
-
-        $stmtUnit->execute();
-
-        if ($stmtUnit->affected_rows !== 1) {
-            throw new DomainException(
-                'Kondisi unit berubah saat penyimpanan pemeriksaan.'
-            );
-        }
-
-        $stmtAlokasi->bind_param(
-            'sii',
-            $waktu,
-            $idAlokasi,
-            $idReservasi
-        );
-
-        $stmtAlokasi->execute();
-
-        if ($stmtAlokasi->affected_rows !== 1) {
-            throw new DomainException(
-                'Alokasi unit sudah berubah. Muat ulang halaman.'
-            );
-        }
-
-        if ($hasil === 'rusak') {
-            $stmtKerusakan->bind_param(
-                'is',
+            [
+                $hasilPemeriksaan,
+                $waktu,
+                $idPetugas,
+                $catatanPemeriksaan,
                 $idDetail,
-                $catatanPemeriksaan
-            );
+                $idPengembalian,
+                $idReservasi,
+            ]
+        );
+        ipHarusSatu($stmt);
 
-            $stmtKerusakan->execute();
+        /*
+         * Hasil layak tidak menghapus penonaktifan yang sudah ada.
+         * Hasil rusak menonaktifkan unit.
+         */
+        $stmt = ipQuery(
+            $koneksi,
+            "UPDATE unit_alat
+             SET
+                status_fisik = ?,
+                catatan_kondisi = ?,
+                dinonaktifkan_pada = CASE
+                    WHEN ? = 'rusak'
+                        THEN COALESCE(dinonaktifkan_pada, ?)
+                    ELSE dinonaktifkan_pada
+                END
+             WHERE id_unit = ?
+               AND status_fisik = 'menunggu_pemeriksaan'",
+            'ssssi',
+            [
+                $hasilPemeriksaan,
+                $catatanPemeriksaan,
+                $hasilPemeriksaan,
+                $waktu,
+                $idUnit,
+            ]
+        );
+        ipHarusSatu($stmt);
+
+        $stmt = ipQuery(
+            $koneksi,
+            "UPDATE alokasi_unit
+             SET dilepas_pada = ?
+             WHERE id_alokasi = ?
+               AND id_reservasi = ?
+               AND dilepas_pada IS NULL",
+            'sii',
+            [$waktu, $idAlokasi, $idReservasi]
+        );
+        ipHarusSatu($stmt);
+
+        if ($hasilPemeriksaan === 'rusak') {
+            $stmt = ipQuery(
+                $koneksi,
+                "INSERT INTO penggantian (
+                    id_detail_kembali,
+                    jenis_masalah,
+                    status_penggantian,
+                    catatan_admin
+                 ) VALUES (?, 'rusak', 'belum_selesai', ?)",
+                'is',
+                [$idDetail, $catatanPemeriksaan]
+            );
+            $stmt->close();
+
             $jumlahRusak++;
         } else {
             $jumlahLayak++;
@@ -479,34 +489,27 @@ try {
             }
         }
 
-        $detailPerId[$idDetail]['hasil_pemeriksaan'] = $hasil;
+        $detailPerId[$idDetail]['hasil_pemeriksaan'] =
+            $hasilPemeriksaan;
     }
 
-    $stmtDetail->close();
-    $stmtUnit->close();
-    $stmtAlokasi->close();
-    $stmtKerusakan->close();
-
     /*
-     * Periksa progres seluruh pesanan.
-     * Unit hilang harus sudah memiliki waktu konfirmasi.
+     * Hitung progres seluruh unit, termasuk unit yang belum kembali.
      */
-    $jumlahBelumKembali = 0;
-    $jumlahBelumDiperiksa = 0;
-    $waktuPenuntasanTerakhir = null;
+    $waktuTerminalTerakhir = null;
 
     foreach ($detailPerId as $detail) {
-        $statusPenerimaan = $detail['status_penerimaan'];
+        $status = $detail['status_penerimaan'];
 
-        if ($statusPenerimaan === 'belum_kembali') {
+        if ($status === 'belum_kembali') {
             $jumlahBelumKembali++;
             continue;
         }
 
-        if ($statusPenerimaan === 'diterima') {
+        if ($status === 'diterima') {
             if ($detail['diterima_pada'] === null) {
                 throw new DomainException(
-                    'Ada unit diterima yang belum memiliki waktu penerimaan.'
+                    'Ada unit diterima tanpa waktu penerimaan.'
                 );
             }
 
@@ -527,10 +530,10 @@ try {
             $waktuTerminal = new DateTimeImmutable(
                 $detail['diterima_pada']
             );
-        } elseif ($statusPenerimaan === 'hilang') {
+        } elseif ($status === 'hilang') {
             if ($detail['hilang_dikonfirmasi_pada'] === null) {
                 throw new DomainException(
-                    'Ada unit hilang yang belum memiliki waktu konfirmasi.'
+                    'Ada unit hilang tanpa waktu konfirmasi.'
                 );
             }
 
@@ -543,17 +546,17 @@ try {
             );
         }
 
-        if ($waktuTerminal->getTimestamp() > $sekarang->getTimestamp()) {
+        if ($waktuTerminal > $sekarang) {
             throw new DomainException(
                 'Waktu penerimaan atau konfirmasi kehilangan tidak valid.'
             );
         }
 
         if (
-            $waktuPenuntasanTerakhir === null
-            || $waktuTerminal > $waktuPenuntasanTerakhir
+            $waktuTerminalTerakhir === null
+            || $waktuTerminal > $waktuTerminalTerakhir
         ) {
-            $waktuPenuntasanTerakhir = $waktuTerminal;
+            $waktuTerminalTerakhir = $waktuTerminal;
         }
     }
 
@@ -563,33 +566,31 @@ try {
     if ($jumlahBelumKembali > 0) {
         if ($waktuAkhirDenda !== null) {
             throw new DomainException(
-                'Penghitungan denda sudah ditutup padahal masih ada unit belum kembali.'
+                'Denda sudah ditutup padahal masih ada unit belum kembali.'
             );
         }
 
         $statusPengembalian = 'terbuka';
     } else {
-        if ($waktuPenuntasanTerakhir === null) {
+        if ($waktuTerminalTerakhir === null) {
             throw new DomainException(
-                'Waktu penyelesaian penerimaan unit tidak ditemukan.'
+                'Waktu penyelesaian penerimaan tidak ditemukan.'
             );
         }
 
         /*
-         * Denda berhenti pada penerimaan terakhir atau konfirmasi hilang
-         * terakhir, bukan pada waktu pemeriksaan.
+         * Gunakan waktu penerimaan/konfirmasi hilang terakhir,
+         * bukan waktu pemeriksaan.
          */
-        $waktuAkhirDenda = $waktuPenuntasanTerakhir
+        $waktuAkhirDenda = $waktuTerminalTerakhir
             ->format('Y-m-d H:i:s');
 
-        $batasKembali = new DateTimeImmutable(
-            $pesanan['batas_kembali']
-        );
+        $batas = new DateTimeImmutable($pesanan['batas_kembali']);
 
         $detikTerlambat = max(
             0,
-            $waktuPenuntasanTerakhir->getTimestamp()
-                - $batasKembali->getTimestamp()
+            $waktuTerminalTerakhir->getTimestamp()
+                - $batas->getTimestamp()
         );
 
         $hariDenda = $detikTerlambat === 0
@@ -603,32 +604,48 @@ try {
             : 'selesai';
     }
 
-    /*
-     * Periksa apakah masih ada penanganan kerusakan/kehilangan terbuka.
-     */
-    $stmt = $koneksi->prepare("
-        SELECT
-            g.id_penggantian,
+    $daftarKasus = ipRows(
+        $koneksi,
+        "SELECT
+            g.id_detail_kembali,
             g.status_penggantian
-        FROM penggantian AS g
-        INNER JOIN detail_pengembalian AS d
+         FROM penggantian AS g
+         INNER JOIN detail_pengembalian AS d
             ON d.id_detail_kembali = g.id_detail_kembali
-        WHERE d.id_reservasi = ?
-          AND d.id_pengembalian = ?
-        ORDER BY g.id_penggantian
-        FOR UPDATE
-    ");
+         WHERE d.id_reservasi = ?
+           AND d.id_pengembalian = ?
+         ORDER BY g.id_penggantian
+         FOR UPDATE",
+        'ii',
+        [$idReservasi, $idPengembalian]
+    );
 
-    $stmt->bind_param('ii', $idReservasi, $idPengembalian);
-    $stmt->execute();
-    $daftarPenggantian = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
-    $stmt->close();
-
+    $kasusPerDetail = [];
     $jumlahKasusTerbuka = 0;
 
-    foreach ($daftarPenggantian as $penggantian) {
-        if ($penggantian['status_penggantian'] !== 'selesai') {
+    foreach ($daftarKasus as $kasus) {
+        $kasusPerDetail[(int) $kasus['id_detail_kembali']] = $kasus;
+
+        if ($kasus['status_penggantian'] !== 'selesai') {
             $jumlahKasusTerbuka++;
+        }
+    }
+
+    /*
+     * Jangan menutup pesanan jika unit bermasalah belum punya kasus.
+     */
+    foreach ($detailPerId as $idDetail => $detail) {
+        if (
+            (
+                $detail['hasil_pemeriksaan'] === 'rusak'
+                || $detail['status_penerimaan'] === 'hilang'
+            )
+            && !isset($kasusPerDetail[$idDetail])
+        ) {
+            throw new DomainException(
+                'Ada unit rusak atau hilang tanpa catatan penanganan. '
+                . 'Minta admin memeriksa data pesanan.'
+            );
         }
     }
 
@@ -641,42 +658,37 @@ try {
         ? 'selesai'
         : 'pengembalian';
 
-    $stmt = $koneksi->prepare("
-        UPDATE pengembalian
-        SET
+    $stmt = ipQuery(
+        $koneksi,
+        "UPDATE pengembalian
+         SET
             status_pengembalian = ?,
             waktu_akhir_denda = ?,
             total_denda = ?
-        WHERE id_pengembalian = ?
-          AND id_reservasi = ?
-    ");
-
-    $stmt->bind_param(
+         WHERE id_pengembalian = ?
+           AND id_reservasi = ?",
         'ssiii',
-        $statusPengembalian,
-        $waktuAkhirDenda,
-        $totalDenda,
-        $idPengembalian,
-        $idReservasi
+        [
+            $statusPengembalian,
+            $waktuAkhirDenda,
+            $totalDenda,
+            $idPengembalian,
+            $idReservasi,
+        ]
     );
-
-    $stmt->execute();
     $stmt->close();
 
-    $stmt = $koneksi->prepare("
-        UPDATE reservasi
-        SET status_reservasi = ?
-        WHERE id_reservasi = ?
-          AND status_reservasi = 'pengembalian'
-    ");
-
-    $stmt->bind_param('si', $statusReservasi, $idReservasi);
-    $stmt->execute();
+    $stmt = ipQuery(
+        $koneksi,
+        "UPDATE reservasi
+         SET status_reservasi = ?
+         WHERE id_reservasi = ?
+           AND status_reservasi = 'pengembalian'",
+        'si',
+        [$statusReservasi, $idReservasi]
+    );
     $stmt->close();
 
-    /*
-     * Catat tindakan admin.
-     */
     $ringkasan = sprintf(
         'Pemeriksaan pesanan %s: %d layak, %d rusak. Status pesanan: %s.',
         $kodeBooking,
@@ -685,33 +697,19 @@ try {
         $statusReservasi
     );
 
-    $stmt = $koneksi->prepare("
-        INSERT INTO log_aktivitas (
+    $stmt = ipQuery(
+        $koneksi,
+        "INSERT INTO log_aktivitas (
             id_pelaku,
             aksi,
             jenis_objek,
             id_objek,
             ringkasan,
             dibuat_pada
-        ) VALUES (
-            ?,
-            'periksa_alat',
-            'reservasi',
-            ?,
-            ?,
-            ?
-        )
-    ");
-
-    $stmt->bind_param(
+         ) VALUES (?, 'periksa_alat', 'reservasi', ?, ?, ?)",
         'iiss',
-        $idAdmin,
-        $idReservasi,
-        $ringkasan,
-        $waktu
+        [$idPetugas, $idReservasi, $ringkasan, $waktu]
     );
-
-    $stmt->execute();
     $stmt->close();
 
     $koneksi->commit();
@@ -722,30 +720,30 @@ try {
             $koneksi->rollback();
         } catch (Throwable $rollbackError) {
             error_log(
-                'CAMPORA rollback pemeriksaan: ' .
-                $rollbackError->getMessage()
+                'CAMPORA rollback pemeriksaan: '
+                . $rollbackError->getMessage()
             );
         }
     }
 
     if ($e instanceof DomainException) {
-        $kembali('error', $e->getMessage());
+        ipKembali('error', $e->getMessage());
     }
 
     error_log(
-        'CAMPORA pemeriksaan ' .
-        $kodeBooking . ': ' .
-        $e->getMessage()
+        'CAMPORA pemeriksaan ' . $kodeBooking
+        . ': ' . $e->getMessage()
     );
 
-    $kembali(
+    ipKembali(
         'error',
-        'Terjadi kendala saat menyimpan pemeriksaan. Muat ulang halaman lalu coba lagi.'
+        'Pemeriksaan belum dapat disimpan. '
+        . 'Muat ulang halaman dan periksa hasil sebelum mencoba kembali.'
     );
 }
 
 $pesan = sprintf(
-    'Pemeriksaan %s berhasil disimpan: %d unit layak dan %d unit rusak.',
+    'Pemeriksaan %s tersimpan: %d unit layak dan %d unit rusak.',
     $kodeBooking,
     $jumlahLayak,
     $jumlahRusak
@@ -753,31 +751,27 @@ $pesan = sprintf(
 
 if ($jumlahRusak > 0) {
     $pesan .=
-        ' Unit rusak dinonaktifkan dan dicatat untuk penanganan kerusakan.';
+        ' Unit rusak dinonaktifkan dan kasusnya diteruskan kepada admin.';
 }
 
 if ($jumlahLayakNonaktif > 0) {
-    $pesan .= sprintf(
-        ' Ada %d unit layak yang tetap nonaktif karena sebelumnya sudah dinonaktifkan.',
-        $jumlahLayakNonaktif
-    );
+    $pesan .=
+        ' ' . $jumlahLayakNonaktif
+        . ' unit layak tetap nonaktif sesuai penonaktifan sebelumnya.';
 }
 
 if ($pesananSelesai) {
     $pesan .= ' Seluruh proses pesanan selesai.';
 } elseif ($jumlahBelumKembali > 0) {
-    $pesan .= sprintf(
-        ' Masih ada %d unit belum kembali.',
-        $jumlahBelumKembali
-    );
+    $pesan .=
+        ' Masih ada ' . $jumlahBelumKembali . ' unit belum kembali.';
 } elseif ($jumlahBelumDiperiksa > 0) {
-    $pesan .= sprintf(
-        ' Masih ada %d unit menunggu pemeriksaan.',
-        $jumlahBelumDiperiksa
-    );
+    $pesan .=
+        ' Masih ada ' . $jumlahBelumDiperiksa
+        . ' unit menunggu pemeriksaan.';
 } else {
     $pesan .=
-        ' Pemeriksaan selesai. Pesanan masih menunggu penyelesaian kerusakan atau kehilangan.';
+        ' Pesanan masih menunggu penyelesaian kerusakan atau kehilangan.';
 }
 
-$kembali('berhasil', $pesan);
+ipKembali('berhasil', $pesan);
