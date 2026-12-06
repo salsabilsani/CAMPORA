@@ -2,11 +2,20 @@
 declare(strict_types=1);
 
 $root = dirname(__DIR__);
+
 require_once $root . '/includes/akses.php';
+require_once $root . '/includes/user/keranjang.php';
 
 $user = wajibRole($koneksi, ['user']);
+$idPengguna = (int) $user['id_pengguna'];
+
+date_default_timezone_set('Asia/Jakarta');
 
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+
+// ==========================================
+// FUNGSI PENDUKUNG
+// ==========================================
 
 function udEscape($nilai): string
 {
@@ -19,152 +28,204 @@ function udEscape($nilai): string
 
 function udRupiah($nilai): string
 {
-    return 'Rp' . number_format(
-        (float) $nilai,
-        0,
-        ',',
-        '.'
-    );
+    return 'Rp' . number_format((float) $nilai, 0, ',', '.');
 }
 
-function udTanggal(?string $tanggal): string
+function udTanggal($tanggal): string
 {
-    if (!$tanggal) {
-        return '—';
+    return $tanggal
+        ? date('d/m/Y', strtotime($tanggal))
+        : '—';
+}
+
+function udStatus(array $item): array
+{
+    if ($item['status_refund'] === 'berhasil') {
+        return ['Refund berhasil', 'success'];
     }
 
-    $waktu = strtotime($tanggal);
+    if ($item['status_refund'] === 'diproses') {
+        return ['Menunggu refund', 'waiting'];
+    }
 
-    return $waktu ? date('d/m/Y', $waktu) : '—';
+    if (
+        $item['status_reservasi'] === 'menunggu_persetujuan'
+        && (int) $item['dibayar'] === 0
+    ) {
+        return ['Menunggu pembayaran', 'waiting'];
+    }
+
+    return match ($item['status_reservasi']) {
+        'menunggu_persetujuan' => ['Menunggu persetujuan', 'waiting'],
+        'confirmed' => ['Menunggu pengambilan', 'waiting'],
+        'diambil' => ['Sedang disewa', 'active'],
+        'pengembalian' => ['Proses pengembalian', 'active'],
+        'selesai' => ['Selesai', 'success'],
+        'ditolak_admin' => ['Ditolak admin', 'danger'],
+        'cancelled' => ['Dibatalkan', 'danger'],
+        default => ['Status tidak diketahui', 'waiting'],
+    };
 }
 
-function udStatus(string $status): array
-{
-    $daftar = [
-        'menunggu_persetujuan' => [
-            'Menunggu persetujuan',
-            'waiting'
-        ],
-        'confirmed' => [
-            'Disetujui',
-            'confirmed'
-        ],
-        'ditolak_admin' => [
-            'Ditolak',
-            'rejected'
-        ],
-        'cancelled' => [
-            'Dibatalkan',
-            'cancelled'
-        ],
-        'diambil' => [
-            'Sedang disewa',
-            'active'
-        ],
-        'pengembalian' => [
-            'Proses pengembalian',
-            'active'
-        ],
-        'selesai' => [
-            'Selesai',
-            'done'
-        ],
-    ];
+// ==========================================
+// DATA DASHBOARD
+// ==========================================
 
-    return $daftar[$status] ?? [
-        'Status tidak diketahui',
-        'waiting'
-    ];
+$jumlahKeranjang = 0;
+$belumBayar = 0;
+$reservasiAktif = 0;
+$menungguRefund = 0;
+
+$reservasiTerbaru = [];
+$error = '';
+
+try {
+
+    $jumlahKeranjang = keranjangJumlah(
+        $koneksi,
+        $idPengguna
+    );
+
+    $stmt = $koneksi->prepare("
+        SELECT
+            r.id_reservasi,
+            r.kode_booking,
+            r.status_reservasi,
+            r.tanggal_mulai,
+            r.tanggal_akhir,
+            r.batas_kembali,
+            r.total_sewa,
+
+            EXISTS (
+                SELECT 1
+                FROM pembayaran p
+                WHERE p.id_reservasi = r.id_reservasi
+                AND p.status_pembayaran = 'berhasil'
+            ) AS dibayar,
+
+            EXISTS (
+                SELECT 1
+                FROM pembayaran p
+                WHERE p.id_reservasi = r.id_reservasi
+                AND p.status_pembayaran = 'menunggu'
+            ) AS menunggu_bayar,
+
+            (
+                SELECT f.status_refund
+                FROM refund f
+                JOIN pembayaran p
+                    ON p.id_pembayaran = f.id_pembayaran
+                WHERE p.id_reservasi = r.id_reservasi
+                ORDER BY f.id_refund DESC
+                LIMIT 1
+            ) AS status_refund
+
+        FROM reservasi r
+
+        WHERE r.id_pengguna = ?
+
+        ORDER BY
+            r.dibuat_pada DESC,
+            r.id_reservasi DESC
+    ");
+
+    $stmt->bind_param('i', $idPengguna);
+    $stmt->execute();
+
+    $reservasi = $stmt->get_result()
+        ->fetch_all(MYSQLI_ASSOC);
+
+    $stmt->close();
+
+    foreach ($reservasi as $item) {
+
+        $status = $item['status_reservasi'];
+        $dibayar = (int) $item['dibayar'] === 1;
+
+        if (
+            $status === 'menunggu_persetujuan'
+            && !$dibayar
+            && (int) $item['menunggu_bayar'] === 1
+        ) {
+            $belumBayar++;
+        }
+
+        if (
+            ($status === 'menunggu_persetujuan' && $dibayar)
+            || in_array(
+                $status,
+                ['confirmed', 'diambil', 'pengembalian'],
+                true
+            )
+        ) {
+            $reservasiAktif++;
+        }
+
+        if ($item['status_refund'] === 'diproses') {
+            $menungguRefund++;
+        }
+    }
+
+    // Maksimal tiga reservasi terbaru.
+    $reservasiTerbaru = array_slice($reservasi, 0, 3);
+
+} catch (Throwable $e) {
+
+    error_log('Dashboard User: ' . $e->getMessage());
+
+    $error = 'Data dashboard gagal dimuat. Silakan muat ulang halaman.';
 }
 
-$idPengguna = (int) $user['id_pengguna'];
-
-// Ringkasan reservasi user.
-$stmt = $koneksi->prepare(
-    "SELECT
-        COUNT(*) AS total,
-        SUM(status_reservasi = 'menunggu_persetujuan') AS menunggu,
-        SUM(status_reservasi IN (
-            'confirmed',
-            'diambil',
-            'pengembalian'
-        )) AS aktif,
-        SUM(status_reservasi = 'selesai') AS selesai
-     FROM reservasi
-     WHERE id_pengguna = ?"
-);
-
-$stmt->bind_param('i', $idPengguna);
-$stmt->execute();
-
-$ringkasan = $stmt->get_result()->fetch_assoc();
-$stmt->close();
-
-// Ambil lima reservasi terbaru.
-$stmt = $koneksi->prepare(
-    "SELECT
-        id_reservasi,
-        kode_booking,
-        tanggal_mulai,
-        tanggal_akhir,
-        total_sewa,
-        status_reservasi
-     FROM reservasi
-     WHERE id_pengguna = ?
-     ORDER BY dibuat_pada DESC
-     LIMIT 5"
-);
-
-$stmt->bind_param('i', $idPengguna);
-$stmt->execute();
-
-$reservasiTerbaru = $stmt->get_result()->fetch_all(
-    MYSQLI_ASSOC
-);
-
-$stmt->close();
-
-$totalReservasi = (int) ($ringkasan['total'] ?? 0);
-$totalMenunggu = (int) ($ringkasan['menunggu'] ?? 0);
-$totalAktif = (int) ($ringkasan['aktif'] ?? 0);
-$totalSelesai = (int) ($ringkasan['selesai'] ?? 0);
-
-$namaUser = trim((string) ($user['nama'] ?? 'Pengguna'));
-
-$inisial = strtoupper(
-    mb_substr($namaUser, 0, 1, 'UTF-8')
-);
+$kartu = [
+    [
+        'judul' => 'Keranjang',
+        'jumlah' => $jumlahKeranjang,
+        'ikon' => 'shopping-cart',
+        'link' => 'keranjang/index.php'
+    ],
+    [
+        'judul' => 'Belum Dibayar',
+        'jumlah' => $belumBayar,
+        'ikon' => 'wallet',
+        'link' => 'reservasi/index.php?status=menunggu_pembayaran'
+    ],
+    [
+        'judul' => 'Reservasi Aktif',
+        'jumlah' => $reservasiAktif,
+        'ikon' => 'tent',
+        'link' => 'reservasi/index.php?status=aktif'
+    ],
+    [
+        'judul' => 'Menunggu Refund',
+        'jumlah' => $menungguRefund,
+        'ikon' => 'banknote',
+        'link' => 'reservasi/index.php?status=refund_pending'
+    ],
+];
 ?>
-<!doctype html>
+
+<!DOCTYPE html>
 <html lang="id">
+
 <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#142030">
+
+    <meta charset="UTF-8">
+
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1">
 
     <title>Dashboard User | CAMPORA</title>
 
     <style>
+
         :root {
             --ink: #142030;
-            --sea: #1e3442;
             --plum: #732553;
             --pink: #ff5c8d;
-            --tan: #e9d8c8;
-            --blue: #85a3b2;
             --paper: #f7eee6;
             --card: #fff8f1;
-            --muted: #756a70;
+            --muted: #655b60;
             --border: #e7d8cc;
-            --shadow: 0 12px 32px #1420300d;
-
-            font-family:
-                "Plus Jakarta Sans",
-                "Segoe UI",
-                Arial,
-                sans-serif;
-
-            color: var(--ink);
         }
 
         * {
@@ -174,7 +235,17 @@ $inisial = strtoupper(
         body {
             margin: 0;
             min-height: 100vh;
+            display: flex;
+            flex-direction: column;
             background: var(--paper);
+            color: var(--ink);
+            font-family: "Plus Jakarta Sans",
+                         "Segoe UI", Arial, sans-serif;
+            line-height: 1.5;
+        }
+
+        h1, h2, h3, p {
+            margin: 0;
         }
 
         a {
@@ -184,20 +255,23 @@ $inisial = strtoupper(
 
         button {
             font: inherit;
+            cursor: pointer;
         }
 
-        .topbar {
-            position: sticky;
-            top: 0;
-            z-index: 10;
+        :focus-visible {
+            outline: 3px solid var(--pink);
+            outline-offset: 3px;
+        }
 
+        /* NAVBAR */
+
+        .topbar {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 20px;
-
-            padding: 15px clamp(16px, 4vw, 54px);
-
+            flex-wrap: wrap;
+            gap: 15px;
+            padding: 18px clamp(20px, 4vw, 55px);
             color: #fff8f3;
             background: linear-gradient(
                 110deg,
@@ -205,624 +279,848 @@ $inisial = strtoupper(
                 #1e3442,
                 #47223e
             );
-
-            box-shadow: 0 5px 18px #14203022;
         }
 
         .brand {
-            display: inline-flex;
+            display: flex;
             align-items: center;
             gap: 10px;
-            color: #fff8f3;
-            font-size: 20px;
+            font-size: 22px;
             font-weight: 900;
-            letter-spacing: .04em;
-            text-decoration: none;
+            letter-spacing: 1px;
         }
 
         .brand svg {
-            display: block;
-            width: 36px;
-            height: 32px;
-            flex-shrink: 0;
+            width: 32px;
+            height: 30px;
         }
 
-        .brand-mark {
-            display: grid;
-            place-items: center;
-
-            width: 36px;
-            height: 36px;
-            border-radius: 12px;
-
-            color: white;
-            background: #732553;
-
-            font-size: 19px;
-        }
-
-        .topbar-right {
+        .nav-right {
             display: flex;
             align-items: center;
-            gap: 12px;
-        }
-
-        .user-name {
-            color: #fff8f3;
+            flex-wrap: wrap;
+            gap: 20px;
             font-size: 14px;
-            font-weight: 650;
+            font-weight: 600;
         }
 
-        .avatar {
-            display: grid;
-            place-items: center;
+        .nav-cart {
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+        }
 
-            width: 40px;
-            height: 40px;
-            border-radius: 50%;
-
-            color: white;
-            background: #732553;
+        .cart-count {
+            position: absolute;
+            top: -9px;
+            right: -10px;
+            min-width: 18px;
+            height: 18px;
+            padding: 0 4px;
+            border-radius: 999px;
+            background: var(--pink);
+            color: var(--ink);
+            font-size: 10px;
             font-weight: 800;
+            text-align: center;
+            line-height: 18px;
         }
 
-        .page {
-            width: min(1180px, calc(100% - 36px));
-            margin: 34px auto 60px;
+        .profile {
+            position: relative;
         }
+
+        .profile summary {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+            list-style: none;
+        }
+
+        .profile summary::-webkit-details-marker {
+            display: none;
+        }
+
+        .profile-menu {
+            position: absolute;
+            top: calc(100% + 15px);
+            right: 0;
+            z-index: 30;
+            width: 200px;
+            padding: 8px;
+            border-radius: 15px;
+            border: 1px solid #ffffff30;
+            background: #243244;
+            box-shadow: 0 10px 25px #14203044;
+        }
+
+        .profile-menu a {
+            display: block;
+            padding: 11px;
+            border-radius: 9px;
+        }
+
+        .profile-menu a:hover {
+            background: #ffffff20;
+        }
+
+        .logout-btn {
+            padding: 9px 17px;
+            border: 1px solid #ffffff55;
+            border-radius: 999px;
+            color: #fff8f3;
+            background: transparent;
+            font-weight: 700;
+        }
+
+        .logout-btn:hover {
+            background: #ffffff20;
+        }
+
+        /* HALAMAN */
+
+        .dashboard {
+            flex: 1;
+            width: min(1180px, calc(100% - 40px));
+            margin: 32px auto 45px;
+        }
+
+        /* WELCOME BANNER */
 
         .welcome {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 24px;
-            padding: clamp(26px, 4vw, 44px);
-            border-radius: 28px;
-            color: white;
-            background:
-                radial-gradient(
-                    circle at 90% 15%,
-                    #ff5c8d55,
-                    transparent 35%
-                ),
-                linear-gradient(135deg, var(--ink), var(--sea));
-            box-shadow: var(--shadow);
+            flex-wrap: wrap;
+            gap: 20px;
+            padding: clamp(25px, 4vw, 40px);
+            margin-bottom: 25px;
+            border-radius: 25px;
+            color: #fff8f3;
+            background: linear-gradient(
+                115deg,
+                #142030,
+                #1e3442,
+                #572644
+            );
+            box-shadow: 0 10px 25px #14203020;
         }
 
         .welcome h1 {
-            margin: 0;
-            font-size: clamp(28px, 4vw, 42px);
-            line-height: 1.15;
-            letter-spacing: -.04em;
+            font-size: clamp(27px, 4vw, 39px);
+            letter-spacing: -.035em;
         }
 
         .welcome p {
-            max-width: 560px;
-            margin: 12px 0 0;
-            color: #e6e5e8;
-            font-size: 15px;
-            line-height: 1.7;
+            margin-top: 8px;
+            color: #f0e6e9;
         }
 
-        .welcome-action {
-            flex-shrink: 0;
+        .btn {
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            min-height: 48px;
-            padding: 0 22px;
+            gap: 8px;
+            padding: 11px 19px;
+            border: 1px solid transparent;
             border-radius: 999px;
-            color: var(--ink);
-            background: var(--pink);
-            font-weight: 800;
-            transition: transform .2s ease;
+            font-size: 14px;
+            font-weight: 750;
+            transition: transform .18s ease;
         }
 
-        .welcome-action:hover {
+        .btn:hover {
             transform: translateY(-2px);
         }
 
-        .section-heading {
-            display: flex;
-            align-items: end;
-            justify-content: space-between;
-            gap: 16px;
-            margin: 34px 0 18px;
+        .btn-pink {
+            color: var(--ink);
+            background: linear-gradient(
+                145deg,
+                #ff9bb8,
+                #ff5c8d
+            );
+            box-shadow:
+                inset 0 2px 2px #ffc4d6,
+                0 4px 12px #32102322;
         }
 
-        .section-heading h2 {
-            margin: 0;
-            font-size: 22px;
-            letter-spacing: -.03em;
+        .btn-outline {
+            border-color: #dfcfc2;
+            background: var(--card);
         }
 
-        .section-heading p {
-            margin: 7px 0 0;
-            color: var(--muted);
-            font-size: 14px;
-        }
+        /* EMPAT KARTU UTAMA */
 
         .summary-grid {
             display: grid;
             grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 16px;
+            gap: 15px;
+            margin-bottom: 32px;
         }
 
         .summary-card {
-            min-width: 0;
-            padding: 22px;
-            border: 1px solid var(--border);
-            border-radius: 20px;
-            background: var(--card);
-            box-shadow: var(--shadow);
-        }
-
-        .summary-label {
-            color: var(--muted);
-            font-size: 13px;
-            font-weight: 700;
-        }
-
-        .summary-number {
-            display: block;
-            margin-top: 12px;
-            font-size: 34px;
-            font-weight: 900;
-            letter-spacing: -.04em;
-        }
-
-        .summary-note {
-            display: block;
-            margin-top: 5px;
-            color: var(--muted);
-            font-size: 12px;
-        }
-
-        .quick-grid {
-            display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 16px;
-        }
-
-        .quick-card {
             display: flex;
-            align-items: center;
-            gap: 16px;
-            min-height: 112px;
+            flex-direction: column;
+            gap: 9px;
+            min-width: 0;
             padding: 20px;
             border: 1px solid var(--border);
             border-radius: 20px;
             background: var(--card);
-            box-shadow: var(--shadow);
+            box-shadow:
+                inset 1px 2px 2px #ffffffde,
+                0 5px 15px #43293d0d;
             transition:
-                transform .2s ease,
-                border-color .2s ease;
+                transform .18s ease,
+                box-shadow .18s ease;
         }
 
-        .quick-card:hover {
-            transform: translateY(-3px);
-            border-color: var(--blue);
+        .summary-card:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 10px 22px #43293d20;
         }
 
-        .quick-icon {
+        .summary-icon {
             display: grid;
             place-items: center;
-            flex-shrink: 0;
-            width: 48px;
-            height: 48px;
-            border-radius: 15px;
+            width: 42px;
+            height: 42px;
+            border-radius: 13px;
             color: var(--plum);
-            background: #f0dce7;
-            font-size: 22px;
+            background: linear-gradient(
+                145deg,
+                #ffe5ed,
+                #f3c8d7
+            );
         }
 
-        .quick-card h3 {
-            margin: 0;
-            font-size: 15px;
+        .summary-icon svg {
+            width: 23px;
+            height: 23px;
         }
 
-        .quick-card p {
-            margin: 7px 0 0;
+        .summary-card strong {
+            font-size: 32px;
+            line-height: 1.2;
+        }
+
+        .summary-card h3 {
+            font-size: 14px;
+        }
+
+        .card-bottom {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-top: auto;
             color: var(--muted);
-            font-size: 13px;
-            line-height: 1.5;
+            font-size: 12px;
         }
 
-        .table-card {
-            overflow: hidden;
+        .card-bottom span:last-child {
+            color: var(--plum);
+            font-size: 18px;
+        }
+
+        /* RESERVASI TERBARU */
+
+        .section-heading {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-bottom: 15px;
+        }
+
+        .section-heading h2 {
+            font-size: 25px;
+            letter-spacing: -.035em;
+        }
+
+        .section-link {
+            color: var(--plum);
+            font-size: 14px;
+            font-weight: 700;
+        }
+
+        .section-link:hover {
+            text-decoration: underline;
+        }
+
+        .reservation-list {
             border: 1px solid var(--border);
             border-radius: 22px;
             background: var(--card);
-            box-shadow: var(--shadow);
+            overflow: hidden;
         }
 
-        .table-scroll {
-            overflow-x: auto;
-        }
-
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            min-width: 720px;
-        }
-
-        th,
-        td {
-            padding: 17px 20px;
-            text-align: left;
+        .reservation-item {
+            padding: 22px;
             border-bottom: 1px solid var(--border);
-            font-size: 13px;
         }
 
-        th {
-            color: var(--muted);
-            background: #f8eee5;
-            font-size: 12px;
-            font-weight: 800;
-        }
-
-        tbody tr:last-child td {
+        .reservation-item:last-child {
             border-bottom: 0;
+        }
+
+        .reservation-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-bottom: 17px;
         }
 
         .booking-code {
             color: var(--plum);
-            font-weight: 850;
+            font-weight: 800;
         }
 
-        .status {
-            display: inline-flex;
+        .reservation-info {
+            display: grid;
+            grid-template-columns:
+                repeat(3, minmax(0, 1fr)) auto;
             align-items: center;
-            padding: 7px 11px;
-            border-radius: 999px;
-            font-size: 11px;
-            font-weight: 800;
-            white-space: nowrap;
+            gap: 15px;
         }
 
-        .status.waiting {
-            color: #80541c;
-            background: #f8e8c9;
-        }
-
-        .status.confirmed {
-            color: #245c4c;
-            background: #dcefe5;
-        }
-
-        .status.active {
-            color: #315a78;
-            background: #e0edf7;
-        }
-
-        .status.rejected,
-        .status.cancelled {
-            color: #873c4e;
-            background: #f8dfe5;
-        }
-
-        .status.done {
-            color: #5c4b72;
-            background: #e9e0f2;
-        }
-
-        .empty-state {
-            padding: 44px 20px;
-            text-align: center;
-        }
-
-        .empty-state h3 {
-            margin: 0;
-            font-size: 18px;
-        }
-
-        .empty-state p {
-            margin: 10px 0 20px;
+        .reservation-info small {
+            display: block;
+            margin-bottom: 5px;
             color: var(--muted);
-            font-size: 14px;
-        }
-
-        .empty-button {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            min-height: 42px;
-            padding: 0 18px;
-            border-radius: 999px;
-            color: white;
-            background: var(--plum);
-            font-size: 13px;
-            font-weight: 800;
-        }
-
-        .table-footer {
-            display: flex;
-            justify-content: flex-end;
-            padding: 16px 20px;
-            border-top: 1px solid var(--border);
-        }
-
-        .table-footer a {
-            color: var(--plum);
-            font-size: 13px;
-            font-weight: 800;
-        }
-
-        .footer {
-            padding: 24px;
-            color: var(--muted);
-            text-align: center;
             font-size: 12px;
         }
 
+        .reservation-info strong {
+            font-size: 14px;
+        }
+
+        /* STATUS */
+
+        .status {
+            display: inline-block;
+            padding: 6px 11px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 750;
+        }
+
+        .status.waiting {
+            color: #80501b;
+            background: #f7ead0;
+        }
+
+        .status.success {
+            color: #215a47;
+            background: #e0efe7;
+        }
+
+        .status.active {
+            color: #31586f;
+            background: #dfebf2;
+        }
+
+        .status.danger {
+            color: #a82240;
+            background: #f9e0e5;
+        }
+
+        .empty-state {
+            padding: 45px 20px;
+            text-align: center;
+        }
+
+        .empty-state p {
+            color: var(--muted);
+            margin: 10px 0 20px;
+        }
+
+        /* MENU BAWAH */
+
+        .quick-links {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-wrap: wrap;
+            gap: 25px;
+            margin-top: 28px;
+        }
+
+        .quick-links a {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            color: var(--plum);
+            font-size: 14px;
+            font-weight: 650;
+        }
+
+        .quick-links a:hover {
+            text-decoration: underline;
+        }
+
+        .quick-links svg,
+        .nav-right svg {
+            width: 20px;
+            height: 20px;
+        }
+
+        .error {
+            padding: 15px 20px;
+            margin-bottom: 22px;
+            border-radius: 12px;
+            color: #a1324d;
+            background: #ffe3e7;
+        }
+
+        /* RESPONSIVE */
+
         @media (max-width: 850px) {
+
             .summary-grid {
                 grid-template-columns: repeat(2, minmax(0, 1fr));
             }
 
-            .quick-grid {
-                grid-template-columns: 1fr;
-            }
-
-            .welcome {
-                align-items: flex-start;
-                flex-direction: column;
+            .reservation-info {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
             }
         }
 
-        @media (max-width: 520px) {
-            .topbar {
-                padding: 13px 16px;
-            }
+        @media (max-width: 550px) {
 
-            .brand {
-                font-size: 17px;
-            }
-
-            .user-name {
-                display: none;
-            }
-
-            .page {
-                width: calc(100% - 28px);
+            .dashboard {
+                width: calc(100% - 24px);
                 margin-top: 20px;
             }
 
-            .welcome {
-                padding: 25px 22px;
-                border-radius: 22px;
+            .nav-right {
+                gap: 12px;
             }
 
-            .welcome-action {
-                width: 100%;
+            .nav-home,
+            .username {
+                display: none;
+            }
+
+            .summary-grid {
+                gap: 10px;
             }
 
             .summary-card {
-                padding: 17px;
-                border-radius: 17px;
+                padding: 15px;
             }
 
-            .summary-number {
-                font-size: 29px;
+            .reservation-item {
+                padding: 16px;
             }
 
-            .section-heading h2 {
-                font-size: 19px;
+            .welcome .btn {
+                width: 100%;
+            }
+
+            .quick-links {
+                gap: 15px;
             }
         }
+
     </style>
+
 </head>
 
 <body>
 
+<!-- NAVBAR -->
+
 <header class="topbar">
-    <a class="brand" href="../index.php" aria-label="CAMPORA, beranda">
+
+    <a class="brand" href="../index.php">
+
         <svg viewBox="0 0 36 32" aria-hidden="true">
-            <path fill="#ff739d" d="M1 27 14 5l8 14-5 3-3-6-7 12z"/>
-            <path fill="#ffd1df" d="m18 23 7-14 11 19h-7l-4-8-4 7z"/>
+
+            <path
+                fill="#ff739d"
+                d="M1 27 14 5l8 14-5 3-3-6-7 12z"
+            />
+
+            <path
+                fill="#ffd1df"
+                d="m18 23 7-14 11 19h-7l-4-8-4 7z"
+            />
+
         </svg>
+
         CAMPORA
+
     </a>
 
-    <div class="topbar-right">
-        <span class="user-name">
-            <?= udEscape($namaUser) ?>
-        </span>
+    <div class="nav-right">
 
-        <span class="avatar" aria-label="Inisial pengguna">
-            <?= udEscape($inisial) ?>
-        </span>
-    </div>
-</header>
-
-<main class="page">
-
-    <section class="welcome">
-        <div>
-            <h1>
-                Halo, <?= udEscape($namaUser) ?>!
-            </h1>
-
-            <p>
-                Selamat datang di CAMPORA.
-                Temukan perlengkapan camping yang kamu butuhkan,
-                buat reservasi, dan pantau penyewaanmu di sini.
-            </p>
-        </div>
-
-        <a class="welcome-action" href="../index.php#katalog">
-            Jelajahi Katalog →
+        <a class="nav-home" href="../index.php">
+            Beranda
         </a>
-    </section>
 
-    <section aria-labelledby="summary-title">
-        <div class="section-heading">
-            <div>
-                <h2 id="summary-title">Ringkasan Reservasi</h2>
-                <p>Ringkasan aktivitas penyewaan akunmu.</p>
-            </div>
-        </div>
+        <a
+            class="nav-cart"
+            href="keranjang/index.php"
+            aria-label="Keranjang Saya"
+        >
 
-        <div class="summary-grid">
+            <i data-lucide="shopping-cart"></i>
 
-            <article class="summary-card">
-                <span class="summary-label">Total Reservasi</span>
-                <strong class="summary-number">
-                    <?= $totalReservasi ?>
-                </strong>
-                <span class="summary-note">Semua reservasi</span>
-            </article>
+            <?php if ($error === ''): ?>
 
-            <article class="summary-card">
-                <span class="summary-label">Menunggu Persetujuan</span>
-                <strong class="summary-number">
-                    <?= $totalMenunggu ?>
-                </strong>
-                <span class="summary-note">Menunggu konfirmasi</span>
-            </article>
-
-            <article class="summary-card">
-                <span class="summary-label">Reservasi Aktif</span>
-                <strong class="summary-number">
-                    <?= $totalAktif ?>
-                </strong>
-                <span class="summary-note">
-                    Disetujui atau sedang disewa
+                <span class="cart-count">
+                    <?= $jumlahKeranjang > 99
+                        ? '99+'
+                        : $jumlahKeranjang ?>
                 </span>
-            </article>
-
-            <article class="summary-card">
-                <span class="summary-label">Reservasi Selesai</span>
-                <strong class="summary-number">
-                    <?= $totalSelesai ?>
-                </strong>
-                <span class="summary-note">Penyewaan yang selesai</span>
-            </article>
-
-        </div>
-    </section>
-
-    <section aria-labelledby="quick-title">
-        <div class="section-heading">
-            <div>
-                <h2 id="quick-title">Menu Pengguna</h2>
-                <p>Akses menu CAMPORA dengan cepat.</p>
-            </div>
-        </div>
-
-        <div class="quick-grid">
-
-            <a class="quick-card" href="../index.php#katalog">
-                <span class="quick-icon" aria-hidden="true">⌕</span>
-                <div>
-                    <h3>Katalog Alat & Paket</h3>
-                    <p>Lihat perlengkapan dan paket camping.</p>
-                </div>
-            </a>
-
-            <a class="quick-card" href="reservasi/index.php">
-                <span class="quick-icon" aria-hidden="true">▤</span>
-                <div>
-                    <h3>Reservasi Saya</h3>
-                    <p>Pantau status reservasi yang kamu buat.</p>
-                </div>
-            </a>
-
-            <a class="quick-card" href="riwayat/index.php">
-                <span class="quick-icon" aria-hidden="true">◷</span>
-                <div>
-                    <h3>Riwayat Penyewaan</h3>
-                    <p>Lihat daftar penyewaan sebelumnya.</p>
-                </div>
-            </a>
-
-        </div>
-    </section>
-
-    <section aria-labelledby="recent-title">
-        <div class="section-heading">
-            <div>
-                <h2 id="recent-title">Reservasi Terbaru</h2>
-                <p>Lima reservasi terakhir dari akunmu.</p>
-            </div>
-        </div>
-
-        <div class="table-card">
-
-            <?php if (empty($reservasiTerbaru)): ?>
-
-                <div class="empty-state">
-                    <h3>Belum ada reservasi</h3>
-                    <p>
-                        Kamu belum membuat reservasi.
-                        Yuk, cari perlengkapan camping yang kamu butuhkan.
-                    </p>
-                    <a class="empty-button" href="../index.php#katalog">
-                        Lihat Katalog
-                    </a>
-                </div>
-
-            <?php else: ?>
-
-                <div class="table-scroll">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>Kode Booking</th>
-                                <th>Tanggal Sewa</th>
-                                <th>Total</th>
-                                <th>Status</th>
-                            </tr>
-                        </thead>
-
-                        <tbody>
-                            <?php foreach ($reservasiTerbaru as $item): ?>
-                                <?php
-                                [$labelStatus, $kelasStatus] =
-                                    udStatus($item['status_reservasi']);
-                                ?>
-
-                                <tr>
-                                    <td>
-                                        <span class="booking-code">
-                                            <?= udEscape($item['kode_booking']) ?>
-                                        </span>
-                                    </td>
-
-                                    <td>
-                                        <?= udTanggal($item['tanggal_mulai']) ?>
-                                        –
-                                        <?= udTanggal($item['tanggal_akhir']) ?>
-                                    </td>
-
-                                    <td>
-                                        <?= udRupiah($item['total_sewa']) ?>
-                                    </td>
-
-                                    <td>
-                                        <span class="status <?= udEscape($kelasStatus) ?>">
-                                            <?= udEscape($labelStatus) ?>
-                                        </span>
-                                    </td>
-                                </tr>
-                            <?php endforeach; ?>
-                        </tbody>
-                    </table>
-                </div>
-
-                <div class="table-footer">
-                    <a href="reservasi/index.php">
-                        Lihat semua reservasi →
-                    </a>
-                </div>
 
             <?php endif; ?>
 
+        </a>
+
+        <details class="profile" id="profile">
+
+            <summary>
+
+                <i data-lucide="circle-user-round"></i>
+
+                <span class="username">
+                    <?= udEscape($user['nama']) ?>
+                </span>
+
+                <i data-lucide="chevron-down"></i>
+
+            </summary>
+
+            <div class="profile-menu">
+
+                <a href="dashboard.php">
+                    Dashboard
+                </a>
+
+                <a href="../akun/profil.php">
+                    Lihat Profil Saya
+                </a>
+
+            </div>
+
+        </details>
+
+        <form action="../auth/logout.php" method="POST">
+
+            <input
+                type="hidden"
+                name="token"
+                value="<?= udEscape($_SESSION['auth_token'] ?? '') ?>"
+            >
+
+            <button class="logout-btn" type="submit">
+                Keluar
+            </button>
+
+        </form>
+
+    </div>
+
+</header>
+
+<main class="dashboard">
+
+    <!-- WELCOME -->
+
+    <section class="welcome">
+
+        <div>
+
+            <h1>
+                Halo, <?= udEscape($user['nama']) ?>! 👋
+            </h1>
+
+            <p>
+                Siap untuk petualangan berikutnya?
+            </p>
+
         </div>
+
+        <a
+            class="btn btn-pink"
+            href="../index.php#katalog"
+        >
+            Jelajahi Katalog →
+        </a>
+
     </section>
+
+    <?php if ($error !== ''): ?>
+
+        <div class="error" role="alert">
+            <?= udEscape($error) ?>
+        </div>
+
+    <?php else: ?>
+
+        <!-- EMPAT KARTU UTAMA -->
+
+        <section class="summary-grid">
+
+            <?php foreach ($kartu as $item): ?>
+
+                <a
+                    class="summary-card"
+                    href="<?= udEscape($item['link']) ?>"
+                >
+
+                    <span class="summary-icon">
+
+                        <i data-lucide="<?= udEscape($item['ikon']) ?>"></i>
+
+                    </span>
+
+                    <strong>
+                        <?= $item['jumlah'] ?>
+                    </strong>
+
+                    <h3>
+                        <?= udEscape($item['judul']) ?>
+                    </h3>
+
+                    <div class="card-bottom">
+
+                        <span>Lihat</span>
+
+                        <span>→</span>
+
+                    </div>
+
+                </a>
+
+            <?php endforeach; ?>
+
+        </section>
+
+        <!-- RESERVASI TERBARU -->
+
+        <section>
+
+            <div class="section-heading">
+
+                <h2>Reservasi Terbaru</h2>
+
+                <a
+                    class="section-link"
+                    href="reservasi/index.php"
+                >
+                    Lihat semua →
+                </a>
+
+            </div>
+
+            <div class="reservation-list">
+
+                <?php if (!$reservasiTerbaru): ?>
+
+                    <div class="empty-state">
+
+                        <h3>Belum ada reservasi</h3>
+
+                        <p>
+                            Yuk, mulai pilih perlengkapan
+                            camping yang kamu butuhkan.
+                        </p>
+
+                        <a
+                            class="btn btn-pink"
+                            href="../index.php#katalog"
+                        >
+                            Mulai Menyewa
+                        </a>
+
+                    </div>
+
+                <?php else: ?>
+
+                    <?php foreach ($reservasiTerbaru as $item): ?>
+
+                        <?php
+                        [$label, $kelas] = udStatus($item);
+                        ?>
+
+                        <article class="reservation-item">
+
+                            <div class="reservation-top">
+
+                                <strong class="booking-code">
+                                    <?= udEscape($item['kode_booking']) ?>
+                                </strong>
+
+                                <span class="status <?= udEscape($kelas) ?>">
+                                    <?= udEscape($label) ?>
+                                </span>
+
+                            </div>
+
+                            <div class="reservation-info">
+
+                                <div>
+
+                                    <small>Periode sewa</small>
+
+                                    <strong>
+
+                                        <?= udTanggal($item['tanggal_mulai']) ?>
+
+                                        –
+
+                                        <?= udTanggal($item['tanggal_akhir']) ?>
+
+                                    </strong>
+
+                                </div>
+
+                                <div>
+
+                                    <small>Total sewa</small>
+
+                                    <strong>
+                                        <?= udRupiah($item['total_sewa']) ?>
+                                    </strong>
+
+                                </div>
+
+                                <div>
+
+                                    <small>Batas pengembalian</small>
+
+                                    <strong>
+
+                                        <?php if ($item['batas_kembali']): ?>
+
+                                            <?= date(
+                                                'd/m/Y H:i',
+                                                strtotime($item['batas_kembali'])
+                                            ) ?> WIB
+
+                                        <?php else: ?>
+
+                                            —
+
+                                        <?php endif; ?>
+
+                                    </strong>
+
+                                </div>
+
+                                <div>
+
+                                    <?php if (
+                                        $item['status_reservasi']
+                                            === 'menunggu_persetujuan'
+                                        && (int) $item['dibayar'] === 0
+                                        && (int) $item['menunggu_bayar'] === 1
+                                    ): ?>
+
+                                        <a
+                                            class="btn btn-pink"
+                                            href="reservasi/qris.php?id=<?= (int) $item['id_reservasi'] ?>"
+                                        >
+                                            Bayar
+                                        </a>
+
+                                    <?php else: ?>
+
+                                        <a
+                                            class="btn btn-outline"
+                                            href="reservasi/index.php"
+                                        >
+                                            Lihat Reservasi →
+                                        </a>
+
+                                    <?php endif; ?>
+
+                                </div>
+
+                            </div>
+
+                        </article>
+
+                    <?php endforeach; ?>
+
+                <?php endif; ?>
+
+            </div>
+
+        </section>
+
+    <?php endif; ?>
+
+    <!-- MENU CEPAT -->
+
+    <nav class="quick-links" aria-label="Menu akun">
+
+        <a href="reservasi/index.php">
+
+            <i data-lucide="clipboard-list"></i>
+
+            Reservasi Saya
+
+        </a>
+
+        <a href="riwayat/index.php">
+
+            <i data-lucide="history"></i>
+
+            Riwayat Penyewaan
+
+        </a>
+
+        <a href="../akun/profil.php">
+
+            <i data-lucide="user-round"></i>
+
+            Profil Saya
+
+        </a>
+
+    </nav>
 
 </main>
 
-<?php
-require_once $root . '/includes/user/footer.php';
-?>
+<!-- IKON LUCIDE -->
+
+<script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+
+<script>
+
+    if (window.lucide) {
+        lucide.createIcons();
+    }
+
+    const profile = document.getElementById('profile');
+
+    document.addEventListener('click', event => {
+
+        if (!profile.contains(event.target)) {
+            profile.open = false;
+        }
+
+    });
+
+    profile.addEventListener('keydown', event => {
+
+        if (event.key === 'Escape') {
+
+            profile.open = false;
+
+            profile.querySelector('summary').focus();
+        }
+
+    });
+
+</script>
+
+<?php require_once $root . '/includes/user/footer.php'; ?>

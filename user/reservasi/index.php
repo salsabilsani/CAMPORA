@@ -1,14 +1,20 @@
 <?php
 declare(strict_types=1);
 
-require_once dirname(__DIR__, 2) . '/includes/akses.php';
+$root = dirname(__DIR__, 2);
+
+require_once $root . '/includes/akses.php';
 
 $user = wajibRole($koneksi, ['user']);
 $idPengguna = (int) $user['id_pengguna'];
 
-/* =========================
-   HELPER
-========================= */
+date_default_timezone_set('Asia/Jakarta');
+
+mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+
+// ==================================================
+// HELPER
+// ==================================================
 
 function reservasiEscape($nilai): string
 {
@@ -21,15 +27,10 @@ function reservasiEscape($nilai): string
 
 function reservasiRupiah($nilai): string
 {
-    return 'Rp' . number_format(
-        (float) $nilai,
-        0,
-        ',',
-        '.'
-    );
+    return 'Rp' . number_format((float) $nilai, 0, ',', '.');
 }
 
-function reservasiTanggal(?string $tanggal): string
+function reservasiTanggal($tanggal, bool $jam = false): string
 {
     if (!$tanggal) {
         return '—';
@@ -37,164 +38,378 @@ function reservasiTanggal(?string $tanggal): string
 
     $waktu = strtotime($tanggal);
 
-    return $waktu ? date('d M Y', $waktu) : '—';
+    if ($waktu === false) {
+        return '—';
+    }
+
+    return date(
+        $jam ? 'd/m/Y H:i' : 'd/m/Y',
+        $waktu
+    ) . ($jam ? ' WIB' : '');
 }
 
-function reservasiStatus(string $status): array
+function reservasiStatus(array $item): array
 {
-    $daftar = [
-        'menunggu_persetujuan' => [
-            'Menunggu persetujuan',
-            'waiting'
-        ],
-        'confirmed' => [
-            'Disetujui',
-            'confirmed'
-        ],
-        'ditolak_admin' => [
-            'Ditolak Admin',
-            'rejected'
-        ],
-        'cancelled' => [
-            'Dibatalkan',
-            'cancelled'
-        ],
-        'diambil' => [
-            'Sedang disewa',
-            'active'
-        ],
-        'pengembalian' => [
-            'Proses pengembalian',
-            'active'
-        ],
-        'selesai' => [
-            'Selesai',
-            'done'
-        ],
-    ];
+    if ($item['status_refund'] === 'berhasil') {
+        return ['Refund berhasil', 'success'];
+    }
 
-    return $daftar[$status] ?? [
-        'Status tidak diketahui',
-        'waiting'
-    ];
+    if ($item['status_refund'] === 'diproses') {
+        return ['Menunggu refund', 'waiting'];
+    }
+
+    if ($item['status_refund'] === 'ditolak') {
+        return ['Refund ditolak', 'danger'];
+    }
+
+    if (
+        $item['status_pengajuan'] === 'pending'
+        && in_array(
+            $item['status_reservasi'],
+            ['menunggu_persetujuan', 'confirmed'],
+            true
+        )
+    ) {
+        return ['Pembatalan diajukan', 'waiting'];
+    }
+
+    if (
+        $item['status_reservasi'] === 'menunggu_persetujuan'
+        && $item['status_pembayaran'] === 'menunggu'
+    ) {
+        return ['Belum dibayar', 'waiting'];
+    }
+
+    if (
+        $item['status_reservasi'] === 'menunggu_persetujuan'
+        && $item['status_pembayaran'] !== 'berhasil'
+    ) {
+        return ['Pembayaran belum tersedia', 'waiting'];
+    }
+
+    return match ($item['status_reservasi']) {
+        'menunggu_persetujuan' => ['Menunggu persetujuan', 'waiting'],
+        'confirmed' => ['Menunggu pengambilan', 'active'],
+        'diambil' => ['Sedang disewa', 'active'],
+        'pengembalian' => ['Proses pengembalian', 'active'],
+        'selesai' => ['Selesai', 'success'],
+        'ditolak_admin' => ['Ditolak admin', 'danger'],
+        'cancelled' => ['Dibatalkan', 'danger'],
+        default => ['Status tidak diketahui', 'waiting'],
+    };
 }
 
-/* =========================
-   AMBIL DATA RESERVASI
-========================= */
+function kategoriReservasi(array $item): string
+{
+    $status = $item['status_reservasi'];
 
-$stmt = $koneksi->prepare(
-    'SELECT
-        r.id_reservasi,
-        r.kode_booking,
-        r.tanggal_mulai,
-        r.tanggal_akhir,
-        r.total_sewa,
-        r.status_reservasi,
-        r.dibuat_pada,
+    if ($item['status_refund'] === 'diproses') {
+        return 'refund_pending';
+    }
 
-        p.status_pembayaran,
-        p.nominal AS nominal_pembayaran,
-        p.referensi_qris,
+    if (
+        $status === 'menunggu_persetujuan'
+        && $item['status_pembayaran'] === 'menunggu'
+    ) {
+        return 'menunggu_pembayaran';
+    }
 
-        pc.status_pengajuan,
-        pc.alasan_user,
-        pc.catatan_staff,
-
-        rf.status_refund,
-        rf.nominal AS nominal_refund,
-        rf.catatan_administrasi AS catatan_refund,
-        rf.sumber_refund,
-        rf.id_refund,
-        CASE WHEN rf.bukti_refund IS NOT NULL
-            AND CHAR_LENGTH(rf.bukti_refund) > 0 THEN 1 ELSE 0 END AS ada_bukti_refund,
-        rf.diselesaikan_pada,
-        rf.catatan_konfirmasi
-
-     FROM reservasi r
-
-     LEFT JOIN pembayaran p
-        ON p.id_reservasi = r.id_reservasi
-
-     LEFT JOIN pengajuan_pembatalan pc
-        ON pc.id_pengajuan = (
-            SELECT MAX(pc2.id_pengajuan)
-            FROM pengajuan_pembatalan pc2
-            WHERE pc2.id_reservasi = r.id_reservasi
+    if (
+        (
+            $status === 'menunggu_persetujuan'
+            && $item['status_pembayaran'] === 'berhasil'
         )
+        || in_array(
+            $status,
+            ['confirmed', 'diambil', 'pengembalian'],
+            true
+        )
+    ) {
+        return 'aktif';
+    }
 
-     LEFT JOIN refund rf
-        ON rf.id_pembayaran = p.id_pembayaran
+    if (
+        in_array(
+            $status,
+            ['selesai', 'ditolak_admin', 'cancelled'],
+            true
+        )
+    ) {
+        return 'riwayat';
+    }
 
-     WHERE r.id_pengguna = ?
+    return 'lainnya';
+}
 
-     ORDER BY r.dibuat_pada DESC'
+// ==================================================
+// FILTER DAN PENCARIAN
+// ==================================================
+
+$daftarTab = [
+    'semua' => 'Semua',
+    'menunggu_pembayaran' => 'Belum Dibayar',
+    'aktif' => 'Aktif',
+    'refund_pending' => 'Menunggu Refund',
+    'riwayat' => 'Riwayat',
+];
+
+$filter = $_GET['status'] ?? 'semua';
+
+if (
+    !is_string($filter)
+    || !isset($daftarTab[$filter])
+) {
+    $filter = 'semua';
+}
+
+$cari = $_GET['q'] ?? '';
+
+$cari = is_string($cari)
+    ? trim(substr($cari, 0, 100))
+    : '';
+
+$idDetail = filter_input(
+    INPUT_GET,
+    'id',
+    FILTER_VALIDATE_INT
 );
 
-$stmt->bind_param('i', $idPengguna);
-$stmt->execute();
-
-$reservasi = $stmt->get_result()->fetch_all(
-    MYSQLI_ASSOC
+$jumlahTab = array_fill_keys(
+    array_keys($daftarTab),
+    0
 );
 
-$stmt->close();
+$semuaReservasi = [];
+$reservasi = [];
 
-/* =========================
-   AMBIL DETAIL ITEM
-========================= */
+$error = '';
 
-$stmtDetail = $koneksi->prepare(
-    'SELECT
-        nama_item_saat_pesan,
-        jumlah,
-        tarif_harian_saat_pesan,
-        subtotal
+// ==================================================
+// AMBIL DATA RESERVASI USER
+// ==================================================
 
-     FROM detail_reservasi
+try {
 
-     WHERE id_reservasi = ?
+    $stmt = $koneksi->prepare("
+        SELECT
+            r.id_reservasi,
+            r.kode_booking,
+            r.tanggal_mulai,
+            r.tanggal_akhir,
+            r.batas_kembali,
+            r.total_sewa,
+            r.status_reservasi,
+            r.dibuat_pada,
 
-     ORDER BY id_detail ASC'
-);
+            p.status_pembayaran,
+            p.nominal AS nominal_pembayaran,
 
-foreach ($reservasi as &$item) {
-    $idReservasi = (int) $item['id_reservasi'];
+            pc.status_pengajuan,
+            pc.alasan_user,
+            pc.catatan_staff,
 
-    $stmtDetail->bind_param('i', $idReservasi);
+            rf.id_refund,
+            rf.status_refund,
+            rf.nominal AS nominal_refund,
+            rf.catatan_administrasi AS catatan_refund,
+            rf.diselesaikan_pada,
+            rf.catatan_konfirmasi,
+
+            CASE
+                WHEN rf.bukti_refund IS NOT NULL
+                AND CHAR_LENGTH(rf.bukti_refund) > 0
+                THEN 1
+                ELSE 0
+            END AS ada_bukti_refund
+
+        FROM reservasi r
+
+        LEFT JOIN pembayaran p
+            ON p.id_reservasi = r.id_reservasi
+
+        LEFT JOIN pengajuan_pembatalan pc
+            ON pc.id_pengajuan = (
+                SELECT MAX(pc2.id_pengajuan)
+                FROM pengajuan_pembatalan pc2
+                WHERE pc2.id_reservasi = r.id_reservasi
+            )
+
+        LEFT JOIN refund rf
+            ON rf.id_pembayaran = p.id_pembayaran
+
+        WHERE r.id_pengguna = ?
+
+        ORDER BY
+            r.dibuat_pada DESC,
+            r.id_reservasi DESC
+    ");
+
+    $stmt->bind_param('i', $idPengguna);
+    $stmt->execute();
+
+    $semuaReservasi = $stmt->get_result()
+        ->fetch_all(MYSQLI_ASSOC);
+
+    $stmt->close();
+
+    // Mengambil seluruh detail item milik User.
+
+    $stmtDetail = $koneksi->prepare("
+        SELECT
+            d.id_reservasi,
+            d.nama_item_saat_pesan,
+            d.jumlah,
+            d.tarif_harian_saat_pesan,
+            d.subtotal
+
+        FROM detail_reservasi d
+
+        INNER JOIN reservasi r
+            ON r.id_reservasi = d.id_reservasi
+
+        WHERE r.id_pengguna = ?
+
+        ORDER BY
+            d.id_reservasi,
+            d.id_detail
+    ");
+
+    $stmtDetail->bind_param('i', $idPengguna);
     $stmtDetail->execute();
 
-    $item['detail_item'] = $stmtDetail
-        ->get_result()
+    $daftarDetail = $stmtDetail->get_result()
         ->fetch_all(MYSQLI_ASSOC);
+
+    $stmtDetail->close();
+
+    $detailPerReservasi = [];
+
+    foreach ($daftarDetail as $detail) {
+
+        $detailPerReservasi[
+            (int) $detail['id_reservasi']
+        ][] = $detail;
+    }
+
+    // Menghitung jumlah tab dan menyaring reservasi.
+
+    foreach ($semuaReservasi as $item) {
+
+        $item['detail_item'] =
+            $detailPerReservasi[
+                (int) $item['id_reservasi']
+            ] ?? [];
+
+        $kategori = kategoriReservasi($item);
+
+        $jumlahTab['semua']++;
+
+        if (isset($jumlahTab[$kategori])) {
+            $jumlahTab[$kategori]++;
+        }
+
+        if (
+            $filter !== 'semua'
+            && $filter !== $kategori
+        ) {
+            continue;
+        }
+
+        // Pencarian kode booking dan nama barang.
+
+        $teksPencarian = $item['kode_booking'];
+
+        foreach ($item['detail_item'] as $detail) {
+
+            $teksPencarian .= ' '
+                . $detail['nama_item_saat_pesan'];
+        }
+
+        if (
+            $cari !== ''
+            && stripos($teksPencarian, $cari) === false
+        ) {
+            continue;
+        }
+
+        $reservasi[] = $item;
+    }
+
+} catch (Throwable $e) {
+
+    error_log(
+        'CAMPORA Reservasi User: '
+        . $e->getMessage()
+    );
+
+    $error =
+        'Data reservasi gagal dimuat. '
+        . 'Silakan muat ulang halaman.';
 }
 
-unset($item);
+// ==================================================
+// NOTIFIKASI PENGAJUAN PEMBATALAN
+// ==================================================
 
-$stmtDetail->close();
+$hasilPengajuan = $_GET['pengajuan'] ?? '';
 
-$namaUser = (string) ($user['nama'] ?? 'Pengguna');
+$pesanPengajuan = '';
+
+$pesanError = [
+    'metode_tidak_valid' =>
+        'Metode pengajuan tidak valid.',
+
+    'reservasi_tidak_valid' =>
+        'Reservasi tidak valid.',
+
+    'reservasi_tidak_ditemukan' =>
+        'Reservasi tidak ditemukan.',
+
+    'status_tidak_bisa_dibatalkan' =>
+        'Reservasi tidak dapat dibatalkan pada status ini.',
+
+    'waktu_reservasi_tidak_valid' =>
+        'Waktu reservasi tidak valid.',
+
+    'batas_waktu_habis' =>
+        'Batas pengajuan pembatalan telah berakhir.',
+
+    'pengajuan_sudah_ada' =>
+        'Pengajuan pembatalan sudah tersedia.',
+
+    'gagal' =>
+        'Pengajuan gagal diproses. Silakan coba kembali.',
+];
+
+if ($hasilPengajuan === 'berhasil') {
+
+    $pesanPengajuan =
+        'Pengajuan pembatalan berhasil dikirim. '
+        . 'Silakan tunggu keputusan petugas.';
+
+} elseif (
+    is_string($hasilPengajuan)
+    && isset($pesanError[$hasilPengajuan])
+) {
+
+    $pesanPengajuan = $pesanError[$hasilPengajuan];
+}
 ?>
 
 <!doctype html>
 <html lang="id">
 
 <head>
-    <meta charset="utf-8">
 
-    <meta
-        name="viewport"
-        content="width=device-width, initial-scale=1"
-    >
+    <meta charset="UTF-8">
 
-    <meta
-        name="theme-color"
-        content="#142030"
-    >
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1">
 
     <title>Reservasi Saya | CAMPORA</title>
 
     <style>
+
         :root {
             --ink: #142030;
             --plum: #732553;
@@ -203,14 +418,6 @@ $namaUser = (string) ($user['nama'] ?? 'Pengguna');
             --card: #fff8f1;
             --muted: #756a70;
             --border: #e7d8cc;
-
-            font-family:
-                "Plus Jakarta Sans",
-                "Segoe UI",
-                Arial,
-                sans-serif;
-
-            color: var(--ink);
         }
 
         * {
@@ -220,11 +427,17 @@ $namaUser = (string) ($user['nama'] ?? 'Pengguna');
         body {
             margin: 0;
             min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            color: var(--ink);
             background: var(--paper);
+            font-family: "Plus Jakarta Sans",
+                         "Segoe UI", Arial, sans-serif;
+            line-height: 1.5;
         }
 
-        body.modal-open {
-            overflow: hidden;
+        h1, h2, h3, p {
+            margin: 0;
         }
 
         a {
@@ -232,207 +445,377 @@ $namaUser = (string) ($user['nama'] ?? 'Pengguna');
             text-decoration: none;
         }
 
+        input, button {
+            font: inherit;
+        }
+
         button {
-            font-family: inherit;
+            cursor: pointer;
         }
 
-        .topbar {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 18px;
-            padding: 16px clamp(20px, 5vw, 70px);
-            background: var(--card);
-            border-bottom: 1px solid var(--border);
+        :focus-visible {
+            outline: 3px solid var(--pink);
+            outline-offset: 3px;
         }
 
-        .brand {
-            color: var(--plum);
-            font-size: 20px;
-            font-weight: 900;
-            letter-spacing: .06em;
-        }
-
-        .back-link {
-            color: var(--plum);
-            font-size: 14px;
-            font-weight: 750;
-        }
-
-        .back-link:hover {
-            text-decoration: underline;
-        }
+        /* HALAMAN */
 
         .page {
-            width: min(1080px, calc(100% - 32px));
-            margin: 36px auto 60px;
+            flex: 1;
+            width: min(1080px, calc(100% - 40px));
+            margin: 38px auto 50px;
         }
 
         .page-heading {
-            margin-bottom: 24px;
+            margin-bottom: 25px;
         }
 
         .page-heading h1 {
-            margin: 0;
-            font-size: clamp(28px, 4vw, 38px);
+            font-size: clamp(30px, 4vw, 43px);
             letter-spacing: -.04em;
         }
 
         .page-heading p {
-            margin: 10px 0 0;
+            margin-top: 8px;
             color: var(--muted);
-            font-size: 14px;
-            line-height: 1.6;
         }
+
+        /* FILTER STATUS */
+
+        .tabs {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 9px;
+            margin-bottom: 20px;
+        }
+
+        .tab {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 10px 16px;
+            border: 1px solid #e2cfc8;
+            border-radius: 999px;
+            background: var(--card);
+            color: var(--plum);
+            font-size: 13px;
+            font-weight: 700;
+            transition: background .18s ease;
+        }
+
+        .tab:hover {
+            background: #efdfd9;
+        }
+
+        .tab.selected {
+            background: var(--plum);
+            border-color: var(--plum);
+            color: white;
+        }
+
+        .tab-count {
+            font-size: 11px;
+            padding: 2px 7px;
+            border-radius: 999px;
+            background: #73255315;
+        }
+
+        .tab.selected .tab-count {
+            background: #ffffff25;
+        }
+
+        /* PENCARIAN */
+
+        .search-form {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 22px;
+        }
+
+        .search-input {
+            flex: 1;
+            min-width: 0;
+            padding: 13px 17px;
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            background: #fffdf9;
+            color: var(--ink);
+            font-size: 14px;
+        }
+
+        .result-info {
+            margin-bottom: 14px;
+            font-size: 13px;
+            color: var(--muted);
+        }
+
+        /* TOMBOL */
+
+        .btn {
+            display: inline-flex;
+            justify-content: center;
+            align-items: center;
+            gap: 7px;
+            padding: 11px 18px;
+            border: 1px solid transparent;
+            border-radius: 999px;
+            font-size: 13px;
+            font-weight: 750;
+        }
+
+        .btn-pink {
+            color: var(--ink);
+            background: linear-gradient(
+                145deg,
+                #ff9bb8,
+                #ff5c8d
+            );
+        }
+
+        .btn-plum {
+            background: var(--plum);
+            color: white;
+        }
+
+        .btn-outline {
+            border-color: #dfcfc2;
+            background: var(--card);
+            color: var(--plum);
+        }
+
+        .btn:hover {
+            filter: brightness(.97);
+        }
+
+        /* NOTIFIKASI */
+
+        .notice {
+            padding: 15px 18px;
+            margin-bottom: 20px;
+            border-radius: 13px;
+            font-size: 14px;
+        }
+
+        .notice.success {
+            background: #e0efe7;
+            color: #215a47;
+        }
+
+        .notice.danger {
+            background: #ffe3e7;
+            color: #a1324d;
+        }
+
+        /* DAFTAR RESERVASI */
 
         .booking-list {
             display: grid;
-            gap: 18px;
+            gap: 15px;
         }
 
         .booking-card {
-            overflow: hidden;
             border: 1px solid var(--border);
-            border-radius: 22px;
+            border-radius: 20px;
             background: var(--card);
-            box-shadow: 0 12px 32px #1420300d;
+            box-shadow: 0 5px 15px #43293d0d;
+            overflow: hidden;
         }
 
-        .booking-header {
+        .booking-summary {
+            display: block;
+            padding: 22px;
+            cursor: pointer;
+            list-style: none;
+        }
+
+        .booking-summary::-webkit-details-marker {
+            display: none;
+        }
+
+        .booking-summary:hover {
+            background: #fcf2e9;
+        }
+
+        .summary-top,
+        .summary-bottom {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 16px;
-            padding: 20px 24px;
-            border-bottom: 1px solid var(--border);
+            flex-wrap: wrap;
+            gap: 12px;
         }
 
         .booking-code {
             color: var(--plum);
             font-size: 16px;
-            font-weight: 900;
+            font-weight: 850;
+            overflow-wrap: anywhere;
         }
 
         .booking-created {
-            margin-top: 6px;
+            margin-top: 5px;
+            font-size: 12px;
+            color: var(--muted);
+        }
+
+        .summary-items {
+            margin: 15px 0;
+            color: var(--muted);
+            font-size: 14px;
+            overflow-wrap: anywhere;
+        }
+
+        .summary-price {
+            font-size: 18px;
+            font-weight: 800;
+        }
+
+        .summary-bottom small {
+            display: block;
             color: var(--muted);
             font-size: 12px;
         }
 
-        .status {
+        .detail-toggle {
             display: inline-flex;
             align-items: center;
-            padding: 8px 12px;
+            gap: 8px;
+            padding: 9px 15px;
+            border: 1px solid #dfcfc2;
+            border-radius: 999px;
+            color: var(--plum);
+            font-size: 13px;
+            font-weight: 700;
+        }
+
+        .detail-toggle svg {
+            width: 17px;
+            height: 17px;
+            transition: transform .2s;
+        }
+
+        .booking-card[open] .detail-toggle svg {
+            transform: rotate(180deg);
+        }
+
+        .toggle-close {
+            display: none;
+        }
+
+        .booking-card[open] .toggle-open {
+            display: none;
+        }
+
+        .booking-card[open] .toggle-close {
+            display: inline;
+        }
+
+        /* STATUS */
+
+        .status {
+            display: inline-block;
+            padding: 6px 11px;
             border-radius: 999px;
             font-size: 11px;
-            font-weight: 800;
-            white-space: nowrap;
+            font-weight: 750;
         }
 
-        .waiting {
-            color: #80541c;
-            background: #f8e8c9;
+        .status.waiting {
+            background: #f7ead0;
+            color: #80501b;
         }
 
-        .confirmed {
-            color: #245c4c;
-            background: #dcefe5;
+        .status.success {
+            background: #e0efe7;
+            color: #215a47;
         }
 
-        .active {
-            color: #315a78;
-            background: #e0edf7;
+        .status.active {
+            background: #dfebf2;
+            color: #31586f;
         }
 
-        .rejected,
-        .cancelled {
-            color: #873c4e;
-            background: #f8dfe5;
+        .status.danger {
+            background: #f9e0e5;
+            color: #a82240;
         }
 
-        .done {
-            color: #5c4b72;
-            background: #e9e0f2;
-        }
+        /* DETAIL RESERVASI */
 
         .booking-content {
-            padding: 22px 24px;
+            padding: 23px;
+            border-top: 1px solid var(--border);
         }
 
         .booking-info {
             display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 16px;
-            margin-bottom: 22px;
+            grid-template-columns:
+                repeat(3, minmax(0, 1fr));
+            gap: 18px;
+            margin-bottom: 24px;
         }
 
         .info-label {
             display: block;
             color: var(--muted);
             font-size: 12px;
+            margin-bottom: 5px;
         }
 
         .info-value {
-            display: block;
-            margin-top: 7px;
-            font-size: 14px;
-            font-weight: 800;
-        }
-
-        .items-title {
-            margin: 0 0 12px;
             font-size: 14px;
         }
 
-        .item-list {
-            display: grid;
-            gap: 10px;
+        .detail-title {
+            font-size: 15px;
+            margin-bottom: 12px;
         }
 
         .item-row {
             display: flex;
+            align-items: center;
             justify-content: space-between;
-            gap: 16px;
-            padding: 12px 14px;
-            border-radius: 13px;
+            gap: 12px;
+            padding: 13px 15px;
+            border-radius: 12px;
             background: #f7eee6;
-            font-size: 13px;
+            margin-bottom: 9px;
         }
 
         .item-name {
+            font-size: 14px;
             font-weight: 750;
         }
 
         .item-sub {
-            margin-top: 5px;
-            color: var(--muted);
+            margin-top: 4px;
             font-size: 12px;
+            color: var(--muted);
         }
 
         .item-price {
-            flex-shrink: 0;
-            font-weight: 800;
-            text-align: right;
+            font-size: 14px;
+            font-weight: 750;
+            white-space: nowrap;
         }
 
         .booking-total {
             display: flex;
             justify-content: space-between;
-            gap: 16px;
-            margin-top: 18px;
-            padding-top: 18px;
+            gap: 10px;
+            margin-top: 20px;
+            padding-top: 17px;
             border-top: 1px solid var(--border);
             font-size: 14px;
-            font-weight: 850;
+            font-weight: 800;
         }
 
-        /* =========================
-           PAYMENT
-        ========================= */
+        /* PEMBAYARAN DAN REFUND */
 
         .payment-panel {
             margin-top: 20px;
-            padding: 16px;
+            padding: 18px;
             border: 1px solid var(--border);
             border-radius: 15px;
             background: #fffdf9;
@@ -440,978 +823,994 @@ $namaUser = (string) ($user['nama'] ?? 'Pengguna');
 
         .payment-heading {
             display: flex;
-            align-items: center;
             justify-content: space-between;
-            gap: 12px;
+            align-items: center;
             flex-wrap: wrap;
+            gap: 10px;
         }
 
-        .payment-heading strong {
-            font-size: 14px;
-        }
-
-        .payment-description {
-            margin: 9px 0 0;
+        .description {
+            margin: 12px 0;
             color: var(--muted);
-            font-size: 12px;
-            line-height: 1.6;
+            font-size: 13px;
+            line-height: 1.7;
+            overflow-wrap: anywhere;
         }
 
-        /* =========================
-           REFUND
-        ========================= */
+        .refund-panel,
+        .cancel-panel {
+            margin-top: 15px;
+            padding: 16px;
+            border: 1px solid var(--border);
+            border-radius: 14px;
+        }
 
         .refund-panel {
-            margin-top: 14px;
-            padding: 16px;
-            border: 1px solid #ead8c8;
-            border-radius: 14px;
             background: #f7eee6;
         }
 
-        .refund-title {
-            margin: 0 0 12px;
+        .refund-panel h3,
+        .cancel-panel h3 {
+            margin-bottom: 12px;
             color: var(--plum);
-            font-size: 14px;
-            font-weight: 900;
+            font-size: 15px;
         }
 
         .refund-row {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 12px;
-            margin-top: 9px;
-            font-size: 12px;
+            gap: 10px;
+            margin-bottom: 12px;
+            font-size: 13px;
         }
 
-        .refund-row span:first-child {
+        .refund-row > span:first-child {
             color: var(--muted);
         }
 
         .refund-note {
-            margin: 12px 0 0;
+            margin: 10px 0;
             color: var(--muted);
-            font-size: 12px;
-            line-height: 1.7;
-        }
-
-        .payment-action {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            min-height: 40px;
-            margin-top: 13px;
-            padding: 0 16px;
-            border-radius: 999px;
-            color: var(--ink);
-            background: var(--pink);
-            font-size: 12px;
-            font-weight: 850;
-            transition: filter .2s ease;
-        }
-
-        .payment-action:hover {
-            filter: brightness(.97);
-        }
-
-        /* =========================
-           CANCEL PANEL
-        ========================= */
-
-        .cancel-panel {
-            margin-top: 14px;
-            padding: 16px;
-            border: 1px solid var(--border);
-            border-radius: 15px;
-            background: #fffdf9;
-        }
-
-        .cancel-title {
-            margin: 0 0 8px;
-            color: var(--plum);
-            font-size: 14px;
-            font-weight: 900;
-        }
-
-        .cancel-description {
-            margin: 0;
-            color: var(--muted);
-            font-size: 12px;
-            line-height: 1.7;
-        }
-
-        .cancel-action {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            min-height: 40px;
-            margin-top: 13px;
-            padding: 0 16px;
-            border: 0;
-            border-radius: 999px;
-            color: #fff;
-            background: var(--plum);
-            font: inherit;
-            font-size: 12px;
-            font-weight: 850;
-            cursor: pointer;
-            transition: filter .2s ease, transform .2s ease;
-        }
-
-        .cancel-action:hover {
-            filter: brightness(1.08);
-            transform: translateY(-1px);
-        }
-
-        .cancel-action:disabled {
-            opacity: .6;
-            cursor: not-allowed;
-            transform: none;
-        }
-
-        /* =========================
-           CUSTOM CANCEL MODAL
-        ========================= */
-
-        .modal-overlay {
-            position: fixed;
-            inset: 0;
-            z-index: 9999;
-
-            display: none;
-            align-items: center;
-            justify-content: center;
-
-            padding: 20px;
-            background: rgba(20, 32, 48, .55);
-            backdrop-filter: blur(4px);
-        }
-
-        .modal-overlay.show {
-            display: flex;
-        }
-
-        .cancel-modal {
-            width: min(100%, 540px);
-            padding: 36px;
-
-            border: 1px solid var(--border);
-            border-radius: 28px;
-
-            background: var(--card);
-            box-shadow: 0 24px 70px rgba(20, 32, 48, .22);
-
-            animation: modalAppear .2s ease;
-        }
-
-        @keyframes modalAppear {
-            from {
-                opacity: 0;
-                transform: translateY(12px) scale(.97);
-            }
-
-            to {
-                opacity: 1;
-                transform: translateY(0) scale(1);
-            }
-        }
-
-        /* ICON DAN JUDUL SEJAJAR */
-
-        .modal-heading {
-            display: flex;
-            align-items: center;
-            gap: 18px;
-            margin-bottom: 18px;
-        }
-
-        .modal-icon {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-
-            width: 74px;
-            height: 74px;
-            flex-shrink: 0;
-
-            border-radius: 22px;
-            color: var(--plum);
-            background: #f8dfe5;
-
-            font-size: 34px;
-            font-weight: 900;
-        }
-
-        .modal-heading h2 {
-            margin: 0;
-            color: var(--plum);
-            font-size: 24px;
-            font-weight: 900;
-            letter-spacing: -.03em;
-            line-height: 1.3;
-        }
-
-        .cancel-modal > p {
-            margin: 0;
-
-            color: var(--muted);
-            font-size: 15px;
-            line-height: 1.8;
-        }
-
-        .modal-warning {
-            margin-top: 22px;
-            padding: 16px 18px;
-
-            border-radius: 15px;
-            background: #f7eee6;
-
-            color: var(--ink);
             font-size: 13px;
             line-height: 1.7;
+            overflow-wrap: anywhere;
         }
 
-        .modal-actions {
-            display: flex;
-            justify-content: flex-end;
-            gap: 12px;
-
-            margin-top: 30px;
-        }
-
-        .modal-button {
-            min-height: 48px;
-            padding: 0 22px;
-
-            border: 0;
-            border-radius: 999px;
-
-            font-family: inherit;
-            font-size: 13px;
-            font-weight: 850;
-
-            cursor: pointer;
-            transition: filter .2s ease, transform .2s ease;
-        }
-
-        .modal-button:hover {
-            filter: brightness(.96);
-            transform: translateY(-1px);
-        }
-
-        .modal-button:disabled {
-            opacity: .65;
-            cursor: not-allowed;
-            transform: none;
-        }
-
-        .modal-cancel {
-            color: var(--plum);
-            background: #f7eee6;
-        }
-
-        .modal-confirm {
-            color: #fff;
-            background: var(--plum);
-        }
-
-        /* =========================
-           EMPTY STATE
-        ========================= */
+        /* KERANJANG / RESERVASI KOSONG */
 
         .empty-state {
-            padding: 50px 24px;
+            padding: 45px 20px;
             border: 1px solid var(--border);
-            border-radius: 22px;
+            border-radius: 20px;
             background: var(--card);
             text-align: center;
         }
 
         .empty-state h2 {
-            margin: 0;
-            font-size: 21px;
+            font-size: 22px;
         }
 
         .empty-state p {
-            margin: 10px 0 22px;
+            margin: 10px 0 20px;
             color: var(--muted);
-            font-size: 14px;
-            line-height: 1.6;
         }
 
-        .primary-link {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            min-height: 44px;
-            padding: 0 20px;
-            border-radius: 999px;
+        /* MODAL PEMBATALAN */
+
+        .cancel-modal {
+            width: min(460px, calc(100% - 32px));
+            padding: 28px;
+            border: 1px solid var(--border);
+            border-radius: 22px;
+            background: var(--card);
             color: var(--ink);
-            background: var(--pink);
-            font-size: 13px;
-            font-weight: 850;
+            box-shadow: 0 20px 60px #14203040;
         }
 
-        /* =========================
-           RESPONSIVE
-        ========================= */
+        .cancel-modal::backdrop {
+            background: #14203088;
+        }
 
-        @media (max-width: 600px) {
-            .topbar {
-                padding: 14px 16px;
-            }
+        .cancel-modal h2 {
+            margin-bottom: 12px;
+            font-size: 24px;
+        }
 
-            .brand {
-                font-size: 17px;
-            }
+        .modal-warning {
+            padding: 14px;
+            margin-top: 18px;
+            border-radius: 12px;
+            background: #f7eee6;
+            color: var(--muted);
+            font-size: 13px;
+        }
 
-            .back-link {
-                font-size: 12px;
-            }
+        .modal-actions {
+            display: flex;
+            justify-content: flex-end;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-top: 22px;
+        }
+
+        /* RESPONSIVE */
+
+        @media (max-width: 650px) {
 
             .page {
+                width: calc(100% - 24px);
                 margin-top: 24px;
             }
 
-            .booking-header {
-                align-items: flex-start;
-                flex-direction: column;
-                padding: 18px;
-            }
-
+            .booking-summary,
             .booking-content {
-                padding: 18px;
+                padding: 16px;
             }
 
             .booking-info {
-                grid-template-columns: 1fr;
-                gap: 13px;
+                grid-template-columns:
+                    repeat(2, minmax(0, 1fr));
             }
 
-            .item-row {
-                flex-direction: column;
+            .tabs {
+                gap: 6px;
             }
 
-            .item-price {
-                text-align: left;
-            }
-
-            .refund-row {
-                align-items: flex-start;
-                flex-direction: column;
-            }
-
-            .cancel-modal {
-                padding: 25px;
-                border-radius: 23px;
-            }
-
-            .modal-heading {
-                gap: 14px;
-            }
-
-            .modal-icon {
-                width: 58px;
-                height: 58px;
-                border-radius: 18px;
-                font-size: 28px;
-            }
-
-            .modal-heading h2 {
-                font-size: 20px;
-            }
-
-            .cancel-modal > p {
-                font-size: 13px;
-            }
-
-            .modal-warning {
+            .tab {
+                padding: 8px 11px;
                 font-size: 12px;
             }
 
-            .modal-actions {
-                flex-direction: column-reverse;
-                margin-top: 24px;
+            .search-form {
+                flex-wrap: wrap;
             }
 
-            .modal-button {
-                width: 100%;
+            .search-input {
+                flex-basis: 100%;
+            }
+
+            .refund-row {
+                flex-wrap: wrap;
+            }
+
+            .item-row {
+                align-items: flex-start;
+                flex-wrap: wrap;
             }
         }
+
     </style>
+
 </head>
 
 <body>
 
-<?php
-require_once dirname(__DIR__, 2) . '/includes/user/header.php';
-?>
+<?php require $root . '/includes/user/header.php'; ?>
 
 <main class="page">
 
-    <div class="page-heading">
+    <!-- JUDUL -->
+
+    <header class="page-heading">
+
         <h1>Reservasi Saya</h1>
 
         <p>
-            Halo <?= reservasiEscape($namaUser) ?>,
-            berikut daftar reservasi yang pernah kamu buat.
+            Pantau seluruh reservasi dan status penyewaanmu.
         </p>
-    </div>
 
-    <?php if (empty($reservasi)): ?>
+    </header>
 
-        <section class="empty-state">
-            <h2>Belum ada reservasi</h2>
+    <!-- NOTIFIKASI -->
 
-            <p>
-                Kamu belum membuat reservasi alat atau paket camping.
-                Silakan jelajahi katalog dan pilih perlengkapan
-                yang kamu butuhkan.
-            </p>
+    <?php if ($pesanPengajuan !== ''): ?>
 
-            <a
-                class="primary-link"
-                href="../../index.php#katalog"
-            >
-                Jelajahi Katalog
-            </a>
-        </section>
+        <div class="notice <?= $hasilPengajuan === 'berhasil'
+            ? 'success'
+            : 'danger' ?>"
+            role="status">
+
+            <?= reservasiEscape($pesanPengajuan) ?>
+
+        </div>
+
+    <?php endif; ?>
+
+    <?php if ($error !== ''): ?>
+
+        <div class="notice danger" role="alert">
+
+            <?= reservasiEscape($error) ?>
+
+        </div>
 
     <?php else: ?>
 
-        <div class="booking-list">
+        <!-- FILTER TAB -->
 
-            <?php foreach ($reservasi as $item): ?>
+        <nav class="tabs" aria-label="Filter reservasi">
+
+            <?php foreach ($daftarTab as $key => $label): ?>
 
                 <?php
-                [$labelStatus, $kelasStatus] =
-                    reservasiStatus(
-                        (string) $item['status_reservasi']
-                    );
 
-                $statusBayar = (string) (
-                    $item['status_pembayaran'] ?? ''
-                );
+                $url = 'index.php?' . http_build_query([
+                    'status' => $key,
+                    'q' => $cari
+                ]);
 
-                $sudahBayar = $statusBayar === 'berhasil';
-
-                $statusReservasiSaatIni = (string) (
-                    $item['status_reservasi'] ?? ''
-                );
-
-                $reservasiDitolak =
-                    $statusReservasiSaatIni === 'ditolak_admin';
-
-                $reservasiDibatalkan =
-                    $statusReservasiSaatIni === 'cancelled';
-
-                $reservasiTidakAktif =
-                    $reservasiDitolak || $reservasiDibatalkan;
-
-                $statusRefund = (string) (
-                    $item['status_refund'] ?? ''
-                );
-
-                $keteranganRefund = trim(
-                    (string) ($item['catatan_refund'] ?? '')
-                );
-
-                $labelRefund = match ($statusRefund) {
-                    'diproses' => 'Refund Diproses',
-                    'berhasil' => 'Refund Berhasil',
-                    'ditolak' => 'Refund Ditolak',
-                    default => 'Belum Diproses',
-                };
-
-                $kelasRefund = match ($statusRefund) {
-                    'berhasil' => 'confirmed',
-                    'diproses' => 'active',
-                    'ditolak' => 'rejected',
-                    default => 'waiting',
-                };
-
-                $statusPengajuan = (string) (
-                    $item['status_pengajuan'] ?? ''
-                );
-
-                $alasanPembatalan = trim(
-                    (string) ($item['alasan_user'] ?? '')
-                );
-
-                $catatanPembatalan = trim(
-                    (string) ($item['catatan_staff'] ?? '')
-                );
-
-                $waktuDibuat = strtotime(
-                    (string) ($item['dibuat_pada'] ?? '')
-                );
-
-                $batasPembatalan = $waktuDibuat
-                    ? $waktuDibuat + (30 * 60)
-                    : 0;
-
-                $sisaWaktuPembatalan = $batasPembatalan - time();
-
-                $dalamBatasPembatalan =
-                    $waktuDibuat > 0
-                    && $sisaWaktuPembatalan > 0;
-
-                $statusBisaDibatalkan =
-                    $statusReservasiSaatIni === 'menunggu_persetujuan';
-
-                $pengajuanSudahAktif = in_array(
-                    $statusPengajuan,
-                    ['pending', 'approved'],
-                    true
-                );
-
-                $bisaAjukanPembatalan =
-                    $dalamBatasPembatalan
-                    && $statusBisaDibatalkan
-                    && !$pengajuanSudahAktif;
                 ?>
 
-                <article class="booking-card">
+                <a
+                    class="tab <?= $filter === $key
+                        ? 'selected'
+                        : '' ?>"
 
-                    <header class="booking-header">
+                    href="<?= reservasiEscape($url) ?>"
 
-                        <div>
-                            <div class="booking-code">
-                                <?= reservasiEscape(
-                                    $item['kode_booking']
-                                ) ?>
-                            </div>
+                    <?= $filter === $key
+                        ? 'aria-current="page"'
+                        : '' ?>
+                >
 
-                            <div class="booking-created">
-                                Dibuat pada
-                                <?= reservasiTanggal(
-                                    $item['dibuat_pada']
-                                ) ?>
-                            </div>
-                        </div>
+                    <?= reservasiEscape($label) ?>
 
-                        <span class="status <?= reservasiEscape($kelasStatus) ?>">
-                            <?= reservasiEscape($labelStatus) ?>
-                        </span>
+                    <span class="tab-count">
 
-                    </header>
+                        <?= $jumlahTab[$key] ?>
 
-                    <div class="booking-content">
+                    </span>
 
-                        <!-- INFORMASI RESERVASI -->
+                </a>
 
-                        <div class="booking-info">
+            <?php endforeach; ?>
 
-                            <div>
-                                <span class="info-label">
-                                    Mulai sewa
-                                </span>
+        </nav>
 
-                                <strong class="info-value">
-                                    <?= reservasiTanggal(
-                                        $item['tanggal_mulai']
-                                    ) ?>
-                                </strong>
-                            </div>
+        <!-- PENCARIAN -->
 
-                            <div>
-                                <span class="info-label">
-                                    Akhir sewa
-                                </span>
+        <form
+            method="GET"
+            action="index.php"
+            class="search-form"
+        >
 
-                                <strong class="info-value">
-                                    <?= reservasiTanggal(
-                                        $item['tanggal_akhir']
-                                    ) ?>
-                                </strong>
-                            </div>
+            <input
+                type="hidden"
+                name="status"
+                value="<?= reservasiEscape($filter) ?>"
+            >
 
-                            <div>
-                                <span class="info-label">
-                                    Total biaya
-                                </span>
+            <input
+                class="search-input"
+                type="search"
+                name="q"
+                value="<?= reservasiEscape($cari) ?>"
+                placeholder="Cari kode booking atau barang..."
+                maxlength="100"
+                aria-label="Cari reservasi"
+            >
 
-                                <strong class="info-value">
-                                    <?= reservasiRupiah(
-                                        $item['total_sewa']
-                                    ) ?>
-                                </strong>
-                            </div>
+            <button class="btn btn-plum" type="submit">
+                Cari
+            </button>
 
-                        </div>
+            <?php if ($cari !== ''): ?>
 
-                        <!-- DETAIL BARANG -->
+                <a
+                    class="btn btn-outline"
+                    href="index.php?status=<?= reservasiEscape($filter) ?>"
+                >
+                    Reset
+                </a>
 
-                        <h2 class="items-title">
-                            Barang dan paket yang dipesan
-                        </h2>
+            <?php endif; ?>
 
-                        <div class="item-list">
+        </form>
 
-                            <?php if (empty($item['detail_item'])): ?>
+        <p class="result-info">
 
-                                <p>
-                                    Detail item belum tersedia.
-                                </p>
+            Menampilkan <?= count($reservasi) ?> reservasi.
 
-                            <?php else: ?>
+        </p>
 
-                                <?php foreach ($item['detail_item'] as $detail): ?>
+        <!-- RESERVASI KOSONG -->
 
-                                    <div class="item-row">
+        <?php if (!$reservasi): ?>
 
-                                        <div>
-                                            <div class="item-name">
-                                                <?= reservasiEscape(
-                                                    $detail['nama_item_saat_pesan']
-                                                ) ?>
-                                            </div>
+            <div class="empty-state">
 
-                                            <div class="item-sub">
-                                                <?= (int) $detail['jumlah'] ?>
-                                                item ×
-                                                <?= reservasiRupiah(
-                                                    $detail['tarif_harian_saat_pesan']
-                                                ) ?>/hari
-                                            </div>
-                                        </div>
+                <?php if (!$semuaReservasi): ?>
 
-                                        <div class="item-price">
-                                            <?= reservasiRupiah(
-                                                $detail['subtotal']
-                                            ) ?>
-                                        </div>
+                    <h2>Belum ada reservasi</h2>
+
+                    <p>
+                        Yuk, pilih perlengkapan camping
+                        yang kamu butuhkan.
+                    </p>
+
+                    <a
+                        class="btn btn-pink"
+                        href="../../index.php#katalog"
+                    >
+                        Jelajahi Katalog
+                    </a>
+
+                <?php else: ?>
+
+                    <h2>Tidak ada reservasi</h2>
+
+                    <p>
+                        Tidak ada reservasi yang sesuai
+                        dengan filter atau pencarian.
+                    </p>
+
+                    <a
+                        class="btn btn-outline"
+                        href="reservasi/index.php?id=<?= (int) $item['id_reservasi'] ?>"
+                    >
+                        Lihat Reservasi →
+                    </a>
+
+                <?php endif; ?>
+
+            </div>
+
+        <?php else: ?>
+
+            <div class="booking-list">
+
+                <?php foreach ($reservasi as $item): ?>
+
+                    <?php
+
+                    $id = (int) $item['id_reservasi'];
+
+                    [$labelStatus, $kelasStatus] =
+                        reservasiStatus($item);
+
+                    $statusReservasi =
+                        $item['status_reservasi'];
+
+                    $statusBayar =
+                        $item['status_pembayaran'] ?? '';
+
+                    $statusRefund =
+                        $item['status_refund'] ?? '';
+
+                    $statusPengajuan =
+                        $item['status_pengajuan'] ?? '';
+
+                    $sudahBayar =
+                        $statusBayar === 'berhasil';
+
+                    $tidakAktif = in_array(
+                        $statusReservasi,
+                        ['ditolak_admin', 'cancelled'],
+                        true
+                    );
+
+                    $bolehBayar =
+                        $statusReservasi
+                            === 'menunggu_persetujuan'
+                        && $statusBayar === 'menunggu';
+
+                    $dibuat = strtotime(
+                        $item['dibuat_pada']
+                    );
+
+                    $dalamBatasPembatalan =
+                        $dibuat !== false
+                        && time() >= $dibuat
+                        && time() <= $dibuat + 1800;
+
+                    $bolehBatal =
+                        $statusReservasi
+                            === 'menunggu_persetujuan'
+
+                        && $dalamBatasPembatalan
+
+                        && $statusPengajuan === '';
+
+                    $ringkasanBarang = [];
+
+                    foreach ($item['detail_item'] as $detail) {
+
+                        $ringkasanBarang[] =
+                            $detail['nama_item_saat_pesan']
+
+                            . ' × '
+
+                            . (int) $detail['jumlah'];
+                    }
+
+                    $statusAsli = match ($statusReservasi) {
+
+                        'menunggu_persetujuan' =>
+                            $sudahBayar
+                                ? 'Menunggu persetujuan'
+                                : 'Belum dibayar',
+
+                        'confirmed' => 'Menunggu pengambilan',
+
+                        'diambil' => 'Sedang disewa',
+
+                        'pengembalian' => 'Proses pengembalian',
+
+                        'selesai' => 'Selesai',
+
+                        'ditolak_admin' => 'Ditolak admin',
+
+                        'cancelled' => 'Dibatalkan',
+
+                        default => 'Status tidak diketahui',
+                    };
+
+                    ?>
+
+                    <details
+                        class="booking-card"
+                        id="reservasi-<?= $id ?>"
+
+                        <?= $idDetail === $id
+                            ? 'open'
+                            : '' ?>
+                    >
+
+                        <!-- RINGKASAN RESERVASI -->
+
+                        <summary class="booking-summary">
+
+                            <div class="summary-top">
+
+                                <div>
+
+                                    <div class="booking-code">
+
+                                        <?= reservasiEscape(
+                                            $item['kode_booking']
+                                        ) ?>
 
                                     </div>
 
-                                <?php endforeach; ?>
+                                    <div class="booking-created">
 
-                            <?php endif; ?>
+                                        Dibuat pada
 
-                        </div>
+                                        <?= reservasiTanggal(
+                                            $item['dibuat_pada']
+                                        ) ?>
 
-                        <!-- TOTAL -->
+                                    </div>
 
-                        <div class="booking-total">
-                            <span>Total reservasi</span>
+                                </div>
 
-                            <span>
-                                <?= reservasiRupiah(
-                                    $item['total_sewa']
-                                ) ?>
-                            </span>
-                        </div>
+                                <span class="status <?= reservasiEscape($kelasStatus) ?>">
 
-                        <!-- PEMBAYARAN QRIS DAN REFUND -->
-
-                        <div class="payment-panel">
-
-                            <div class="payment-heading">
-
-                                <strong>
-                                    Pembayaran QRIS
-                                </strong>
-
-                                <span class="status <?= $sudahBayar ? 'confirmed' : 'waiting' ?>">
-
-                                    <?php if ($sudahBayar): ?>
-
-                                        Pembayaran Berhasil
-
-                                    <?php elseif ($statusBayar === 'menunggu'): ?>
-
-                                        Menunggu Pembayaran
-
-                                    <?php else: ?>
-
-                                        Belum Ada Pembayaran
-
-                                    <?php endif; ?>
+                                    <?= reservasiEscape($labelStatus) ?>
 
                                 </span>
 
                             </div>
 
-                            <!-- KETERANGAN PEMBAYARAN -->
+                            <p class="summary-items">
 
-                            <p class="payment-description">
-
-                                <?php if ($reservasiDitolak): ?>
-
-                                    Reservasi ini ditolak oleh admin.
-
-                                    <?php if ($sudahBayar): ?>
-
-                                        Pembayaran kamu sudah tercatat.
-                                        Silakan lihat informasi refund
-                                        di bawah.
-
-                                    <?php else: ?>
-
-                                        Reservasi ditolak dan tidak ada
-                                        pembayaran yang perlu dikembalikan.
-
-                                    <?php endif; ?>
-
-                                <?php elseif ($reservasiDibatalkan): ?>
-
-                                    Reservasi ini telah dibatalkan.
-
-                                <?php elseif ($sudahBayar): ?>
-
-                                    Pembayaran telah dikonfirmasi.
-                                    Status reservasi tetap mengikuti
-                                    proses persetujuan admin.
-
-                                <?php elseif ($statusBayar === 'menunggu'): ?>
-
-                                    Selesaikan pembayaran QRIS untuk
-                                    melanjutkan proses reservasi.
-
-                                <?php else: ?>
-
-                                    Informasi pembayaran belum tersedia.
-                                    Silakan hubungi admin CAMPORA.
-
-                                <?php endif; ?>
+                                <?= reservasiEscape(
+                                    $ringkasanBarang
+                                        ? implode(
+                                            ' · ',
+                                            $ringkasanBarang
+                                        )
+                                        : 'Detail barang belum tersedia.'
+                                ) ?>
 
                             </p>
 
-                            <!-- INFORMASI REFUND -->
+                            <div class="summary-bottom">
 
-                            <?php if (($reservasiDitolak || $reservasiDibatalkan) && $sudahBayar): ?>
+                                <div>
 
-                                <section
-                                    class="refund-panel"
-                                    aria-label="Informasi refund"
-                                >
+                                    <small>Total sewa</small>
 
-                                    <h3 class="refund-title">
-                                        Informasi Refund
-                                    </h3>
+                                    <strong class="summary-price">
 
-                                    <div class="refund-row">
-                                        <span>
-                                            Jumlah dana
-                                        </span>
+                                        <?= reservasiRupiah(
+                                            $item['total_sewa']
+                                        ) ?>
 
-                                        <strong>
-                                            <?= reservasiRupiah(
-                                                $item['nominal_refund']
-                                                ?? $item['nominal_pembayaran']
-                                                ?? $item['total_sewa']
+                                    </strong>
+
+                                </div>
+
+                                <span class="detail-toggle">
+
+                                    <span class="toggle-open">
+                                        Lihat Detail
+                                    </span>
+
+                                    <span class="toggle-close">
+                                        Tutup Detail
+                                    </span>
+
+                                    <svg
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-width="2"
+                                        stroke-linecap="round"
+                                        stroke-linejoin="round"
+                                        aria-hidden="true"
+                                    >
+                                        <path d="m6 9 6 6 6-6"/>
+                                    </svg>
+
+                                </span>
+
+                            </div>
+
+                        </summary>
+
+                        <!-- DETAIL RESERVASI -->
+
+                        <div class="booking-content">
+
+                            <div class="booking-info">
+
+                                <div>
+
+                                    <span class="info-label">
+                                        Mulai sewa
+                                    </span>
+
+                                    <strong class="info-value">
+
+                                        <?= reservasiTanggal(
+                                            $item['tanggal_mulai']
+                                        ) ?>
+
+                                    </strong>
+
+                                </div>
+
+                                <div>
+
+                                    <span class="info-label">
+                                        Akhir sewa
+                                    </span>
+
+                                    <strong class="info-value">
+
+                                        <?= reservasiTanggal(
+                                            $item['tanggal_akhir']
+                                        ) ?>
+
+                                    </strong>
+
+                                </div>
+
+                                <div>
+
+                                    <span class="info-label">
+                                        Batas pengembalian
+                                    </span>
+
+                                    <strong class="info-value">
+
+                                        <?= reservasiTanggal(
+                                            $item['batas_kembali'],
+                                            true
+                                        ) ?>
+
+                                    </strong>
+
+                                </div>
+
+                                <div>
+
+                                    <span class="info-label">
+                                        Status reservasi
+                                    </span>
+
+                                    <strong class="info-value">
+
+                                        <?= reservasiEscape(
+                                            $statusAsli
+                                        ) ?>
+
+                                    </strong>
+
+                                </div>
+
+                            </div>
+
+                            <!-- DETAIL BARANG -->
+
+                            <h3 class="detail-title">
+                                Barang dan paket yang dipesan
+                            </h3>
+
+                            <?php if (!$item['detail_item']): ?>
+
+                                <p class="description">
+                                    Detail barang belum tersedia.
+                                </p>
+
+                            <?php endif; ?>
+
+                            <?php foreach ($item['detail_item'] as $detail): ?>
+
+                                <div class="item-row">
+
+                                    <div>
+
+                                        <div class="item-name">
+
+                                            <?= reservasiEscape(
+                                                $detail['nama_item_saat_pesan']
                                             ) ?>
-                                        </strong>
+
+                                        </div>
+
+                                        <div class="item-sub">
+
+                                            <?= (int) $detail['jumlah'] ?>
+
+                                            item ×
+
+                                            <?= reservasiRupiah(
+                                                $detail['tarif_harian_saat_pesan']
+                                            ) ?>/hari
+
+                                        </div>
+
                                     </div>
 
-                                    <div class="refund-row">
-                                        <span>
-                                            Status refund
-                                        </span>
+                                    <strong class="item-price">
 
-                                        <span class="status <?= reservasiEscape($kelasRefund) ?>">
-                                            <?= reservasiEscape($labelRefund) ?>
-                                        </span>
-                                    </div>
+                                        <?= reservasiRupiah(
+                                            $detail['subtotal']
+                                        ) ?>
 
-                                    <p class="refund-note">
+                                    </strong>
+
+                                </div>
+
+                            <?php endforeach; ?>
+
+                            <div class="booking-total">
+
+                                <span>Total reservasi</span>
+
+                                <strong>
+
+                                    <?= reservasiRupiah(
+                                        $item['total_sewa']
+                                    ) ?>
+
+                                </strong>
+
+                            </div>
+
+                            <!-- PEMBAYARAN -->
+
+                            <section class="payment-panel">
+
+                                <div class="payment-heading">
+
+                                    <strong>Pembayaran QRIS</strong>
+
+                                    <span class="status <?= $sudahBayar
+                                        ? 'success'
+                                        : 'waiting' ?>">
+
+                                        <?= $sudahBayar
+                                            ? 'Pembayaran berhasil'
+                                            : (
+                                                $statusBayar === 'menunggu'
+                                                    ? 'Menunggu pembayaran'
+                                                    : 'Belum ada pembayaran'
+                                            ) ?>
+
+                                    </span>
+
+                                </div>
+
+                                <p class="description">
+
+                                    <?php if ($statusReservasi === 'ditolak_admin'): ?>
+
+                                        Reservasi ini ditolak oleh admin.
+
+                                    <?php elseif ($statusReservasi === 'cancelled'): ?>
+
+                                        Reservasi ini telah dibatalkan.
+
+                                    <?php elseif ($sudahBayar): ?>
+
+                                        Pembayaran simulasi telah dikonfirmasi.
+
+                                    <?php elseif ($bolehBayar): ?>
+
+                                        Selesaikan pembayaran QRIS
+                                        untuk melanjutkan reservasi.
+
+                                    <?php else: ?>
+
+                                        Informasi pembayaran
+                                        belum tersedia.
+
+                                    <?php endif; ?>
+
+                                </p>
+
+                                <?php if ($bolehBayar): ?>
+
+                                    <a
+                                        class="btn btn-pink"
+                                        href="qris.php?id=<?= $id ?>"
+                                    >
+                                        Lanjutkan Pembayaran
+                                    </a>
+
+                                <?php endif; ?>
+
+                                <!-- INFORMASI REFUND -->
+
+                                <?php if (
+                                    $statusRefund !== ''
+                                    || ($tidakAktif && $sudahBayar)
+                                ): ?>
+
+                                    <?php
+
+                                    [$labelRefund, $kelasRefund] =
+                                        match ($statusRefund) {
+
+                                            'berhasil' => [
+                                                'Refund berhasil',
+                                                'success'
+                                            ],
+
+                                            'diproses' => [
+                                                'Menunggu refund',
+                                                'waiting'
+                                            ],
+
+                                            'ditolak' => [
+                                                'Refund ditolak',
+                                                'danger'
+                                            ],
+
+                                            default => [
+                                                'Belum tersedia',
+                                                'waiting'
+                                            ],
+                                        };
+
+                                    ?>
+
+                                    <section class="refund-panel">
+
+                                        <h3>Informasi Refund</h3>
+
+                                        <div class="refund-row">
+
+                                            <span>Jumlah dana</span>
+
+                                            <strong>
+
+                                                <?= $item['nominal_refund'] !== null
+                                                    ? reservasiRupiah(
+                                                        $item['nominal_refund']
+                                                    )
+                                                    : 'Belum tersedia' ?>
+
+                                            </strong>
+
+                                        </div>
+
+                                        <div class="refund-row">
+
+                                            <span>Status refund</span>
+
+                                            <span class="status <?= $kelasRefund ?>">
+
+                                                <?= reservasiEscape(
+                                                    $labelRefund
+                                                ) ?>
+
+                                            </span>
+
+                                        </div>
+
+                                        <p class="refund-note">
+
+                                            <?= match ($statusRefund) {
+
+                                                'berhasil' =>
+                                                    'Refund simulasi telah dikonfirmasi berhasil oleh admin.',
+
+                                                'diproses' =>
+                                                    'Dana sedang dalam proses pengembalian oleh admin.',
+
+                                                'ditolak' =>
+                                                    'Refund ditolak. Silakan hubungi admin.',
+
+                                                default =>
+                                                    'Informasi refund belum tersedia. Silakan hubungi admin.',
+                                            } ?>
+
+                                        </p>
+
+                                        <?php if (!empty($item['catatan_refund'])): ?>
+
+                                            <p class="refund-note">
+
+                                                <strong>Catatan admin:</strong>
+
+                                                <?= nl2br(reservasiEscape(
+                                                    $item['catatan_refund']
+                                                )) ?>
+
+                                            </p>
+
+                                        <?php endif; ?>
 
                                         <?php if ($statusRefund === 'berhasil'): ?>
 
-                                            Refund simulasi telah dikonfirmasi
-                                            berhasil oleh admin.
-
-                                        <?php elseif ($statusRefund === 'diproses'): ?>
-
-                                            Dana sedang dalam proses
-                                            pengembalian oleh admin.
-
-                                        <?php elseif ($statusRefund === 'ditolak'): ?>
-
-                                            Pengajuan refund ditolak oleh admin.
-                                            Silakan baca catatan admin di bawah
-                                            jika tersedia.
-
-                                        <?php else: ?>
-
-                                            Data refund belum tersedia.
-                                            Silakan hubungi admin CAMPORA
-                                            untuk informasi pengembalian dana.
-
-                                        <?php endif; ?>
-
-                                        <?php if ($keteranganRefund !== ''): ?>
-
-                                            <br><br>
-
-                                            <strong>
-                                                Catatan admin:
-                                            </strong>
-
-                                            <?= reservasiEscape(
-                                                $keteranganRefund
-                                            ) ?>
-
-                                        <?php endif; ?>
-
-                                    </p>
-
-                                    <?php if ($statusRefund === 'berhasil'): ?>
-                                        <?php
-                                        $waktuRefund = !empty($item['diselesaikan_pada'])
-                                            ? strtotime((string) $item['diselesaikan_pada'])
-                                            : false;
-                                        $catatanKonfirmasi = trim(
-                                            (string) ($item['catatan_konfirmasi'] ?? '')
-                                        );
-                                        ?>
-
-                                        <?php if ($waktuRefund !== false): ?>
                                             <div class="refund-row">
+
                                                 <span>Refund selesai pada</span>
-                                                <strong><?= reservasiEscape(date('d/m/Y H:i', $waktuRefund)) ?> WIB</strong>
+
+                                                <strong>
+
+                                                    <?= reservasiTanggal(
+                                                        $item['diselesaikan_pada'],
+                                                        true
+                                                    ) ?>
+
+                                                </strong>
+
                                             </div>
+
+                                            <?php if (!empty($item['catatan_konfirmasi'])): ?>
+
+                                                <p class="refund-note">
+
+                                                    <strong>
+                                                        Catatan konfirmasi:
+                                                    </strong>
+
+                                                    <?= nl2br(reservasiEscape(
+                                                        $item['catatan_konfirmasi']
+                                                    )) ?>
+
+                                                </p>
+
+                                            <?php endif; ?>
+
+                                            <?php if (
+                                                (int) $item['ada_bukti_refund'] === 1
+                                                && (int) $item['id_refund'] > 0
+                                            ): ?>
+
+                                                <a
+                                                    class="btn btn-pink"
+                                                    href="../../akun/bukti_refund.php?id=<?= (int) $item['id_refund'] ?>"
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                >
+                                                    Lihat Bukti Refund ↗
+                                                </a>
+
+                                            <?php else: ?>
+
+                                                <p class="refund-note">
+                                                    Bukti refund belum tersedia.
+                                                    Silakan hubungi admin.
+                                                </p>
+
+                                            <?php endif; ?>
+
                                         <?php endif; ?>
 
-                                        <?php if ($catatanKonfirmasi !== ''): ?>
-                                            <p class="refund-note">
-                                                <strong>Catatan konfirmasi:</strong><br>
-                                                <?= nl2br(reservasiEscape($catatanKonfirmasi)) ?>
+                                    </section>
+
+                                <?php endif; ?>
+
+                                <!-- PEMBATALAN RESERVASI -->
+
+                                <?php if (
+                                    $statusPengajuan !== ''
+                                    || $statusReservasi
+                                        === 'menunggu_persetujuan'
+                                ): ?>
+
+                                    <section class="cancel-panel">
+
+                                        <h3>Pembatalan Reservasi</h3>
+
+                                        <?php if ($statusPengajuan === 'pending'): ?>
+
+                                            <p class="description">
+
+                                                Pengajuan pembatalan sedang
+                                                menunggu keputusan petugas.
+
                                             </p>
-                                        <?php endif; ?>
 
-                                        <?php if ((int) ($item['ada_bukti_refund'] ?? 0) === 1
-                                            && (int) ($item['id_refund'] ?? 0) > 0): ?>
-                                            <a class="payment-action"
-                                               href="../../akun/bukti_refund.php?id=<?= (int) $item['id_refund'] ?>"
-                                               target="_blank" rel="noopener noreferrer">
-                                                Lihat Bukti Refund ↗
-                                            </a>
-                                            <p class="refund-note">Bukti pengembalian dana simulasi. Dibuka di tab baru.</p>
+                                        <?php elseif ($statusPengajuan === 'approved'): ?>
+
+                                            <p class="description">
+
+                                                Pengajuan pembatalan telah disetujui.
+
+                                            </p>
+
+                                        <?php elseif ($statusPengajuan === 'rejected'): ?>
+
+                                            <p class="description">
+
+                                                Pengajuan pembatalan ditolak.
+
+                                                <?php if (!empty($item['catatan_staff'])): ?>
+
+                                                    <br>
+
+                                                    <strong>Catatan petugas:</strong>
+
+                                                    <?= reservasiEscape(
+                                                        $item['catatan_staff']
+                                                    ) ?>
+
+                                                <?php endif; ?>
+
+                                            </p>
+
+                                        <?php elseif ($bolehBatal): ?>
+
+                                            <p class="description">
+
+                                                Kamu dapat mengajukan pembatalan
+                                                dalam 30 menit setelah reservasi
+                                                dibuat.
+
+                                            </p>
+
+                                            <form
+                                                method="POST"
+                                                action="ajukan_pembatalan.php"
+                                                class="cancel-form"
+                                            >
+
+                                                <input
+                                                    type="hidden"
+                                                    name="id_reservasi"
+                                                    value="<?= $id ?>"
+                                                >
+
+                                                <button
+                                                    type="submit"
+                                                    class="btn btn-plum"
+                                                >
+                                                    Ajukan Pembatalan
+                                                </button>
+
+                                            </form>
+
                                         <?php else: ?>
-                                            <p class="refund-note">Bukti refund belum tersedia. Silakan hubungi admin CAMPORA.</p>
-                                        <?php endif; ?>
-                                    <?php endif; ?>
 
-                                </section>
+                                            <p class="description">
 
-                            <?php endif; ?>
+                                                Batas pengajuan pembatalan
+                                                telah berakhir.
 
-                            <!-- TOMBOL LANJUT PEMBAYARAN -->
-
-                            <?php
-                            if (
-                                !$sudahBayar
-                                && !$reservasiTidakAktif
-                                && $statusBayar === 'menunggu'
-                            ):
-                            ?>
-
-                                <a
-                                    class="payment-action"
-                                    href="qris.php?id=<?= (int) $item['id_reservasi'] ?>"
-                                >
-                                    Lanjutkan Pembayaran
-                                </a>
-
-                            <?php endif; ?>
-
-                            <!-- PENGAJUAN PEMBATALAN -->
-
-                            <section
-                                class="cancel-panel"
-                                aria-label="Pengajuan pembatalan"
-                            >
-
-                                <h3 class="cancel-title">
-                                    Pembatalan Reservasi
-                                </h3>
-
-                                <?php if ($statusPengajuan === 'pending'): ?>
-
-                                    <p class="cancel-description">
-                                        Pengajuan pembatalan kamu sedang menunggu
-                                        keputusan admin.
-                                    </p>
-
-                                <?php elseif ($statusPengajuan === 'approved'): ?>
-
-                                    <p class="cancel-description">
-                                        Pengajuan pembatalan kamu telah disetujui.
-
-                                        <?php if ($sudahBayar): ?>
-
-                                            Informasi refund akan ditampilkan
-                                            pada bagian refund jika sudah dibuat.
+                                            </p>
 
                                         <?php endif; ?>
-                                    </p>
 
-                                <?php elseif ($statusPengajuan === 'rejected'): ?>
-
-                                    <p class="cancel-description">
-                                        Pengajuan pembatalan kamu ditolak admin.
-
-                                        <?php if ($catatanPembatalan !== ''): ?>
-
-                                            <br>
-
-                                            <strong>
-                                                Catatan admin:
-                                            </strong>
-
-                                            <?= reservasiEscape(
-                                                $catatanPembatalan
-                                            ) ?>
-
-                                        <?php endif; ?>
-                                    </p>
-
-                                <?php elseif ($bisaAjukanPembatalan): ?>
-
-                                    <p class="cancel-description">
-                                        Kamu dapat mengajukan pembatalan dalam
-                                        30 menit setelah reservasi dibuat.
-                                        Pengajuan akan ditinjau oleh admin.
-                                    </p>
-
-                                    <!-- FORM TANPA confirm() BAWAAN -->
-
-                                    <form
-                                        method="post"
-                                        action="ajukan_pembatalan.php"
-                                        class="cancel-form"
-                                    >
-
-                                        <input
-                                            type="hidden"
-                                            name="id_reservasi"
-                                            value="<?= (int) $item['id_reservasi'] ?>"
-                                        >
-
-                                        <button
-                                            class="cancel-action"
-                                            type="submit"
-                                        >
-                                            Ajukan Pembatalan
-                                        </button>
-
-                                    </form>
-
-                                <?php elseif ($statusBisaDibatalkan && !$dalamBatasPembatalan): ?>
-
-                                    <p class="cancel-description">
-                                        Batas pengajuan pembatalan 30 menit
-                                        setelah reservasi dibuat telah berakhir.
-                                    </p>
-
-                                <?php else: ?>
-
-                                    <p class="cancel-description">
-                                        Reservasi ini tidak dapat diajukan
-                                        pembatalan melalui halaman ini.
-                                    </p>
+                                    </section>
 
                                 <?php endif; ?>
 
@@ -1419,161 +1818,172 @@ require_once dirname(__DIR__, 2) . '/includes/user/header.php';
 
                         </div>
 
-                    </div>
+                    </details>
 
-                </article>
+                <?php endforeach; ?>
 
-            <?php endforeach; ?>
+            </div>
 
-        </div>
+        <?php endif; ?>
 
     <?php endif; ?>
 
 </main>
 
-<!-- =========================
-     CUSTOM MODAL KONFIRMASI
-========================= -->
+<!-- MODAL KONFIRMASI PEMBATALAN -->
 
-<div
-    class="modal-overlay"
+<dialog
+    class="cancel-modal"
     id="cancelModal"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="cancelModalTitle"
-    aria-describedby="cancelModalDescription"
+    aria-labelledby="cancelTitle"
 >
-    <div class="cancel-modal">
 
-        <!-- ICON DAN JUDUL SEJAJAR -->
+    <h2 id="cancelTitle">
+        Ajukan Pembatalan?
+    </h2>
 
-        <div class="modal-heading">
+    <p class="description">
 
-            <div class="modal-icon" aria-hidden="true">
-                !
-            </div>
+        Kamu yakin ingin mengajukan pembatalan
+        reservasi ini?
 
-            <h2 id="cancelModalTitle">
-                Ajukan Pembatalan?
-            </h2>
+    </p>
 
-        </div>
+    <div class="modal-warning">
 
-        <p id="cancelModalDescription">
-            Kamu yakin ingin mengajukan pembatalan reservasi ini?
-            Pengajuan akan dikirim ke admin untuk ditinjau.
-        </p>
+        <strong>Perhatian:</strong>
 
-        <div class="modal-warning">
-            <strong>Perhatian:</strong>
-            Pengajuan pembatalan tidak langsung membatalkan reservasi.
-            Admin akan memeriksa dan memberikan keputusan terlebih dahulu.
-        </div>
-
-        <div class="modal-actions">
-
-            <button
-                type="button"
-                class="modal-button modal-cancel"
-                id="cancelModalClose"
-            >
-                Tidak, Kembali
-            </button>
-
-            <button
-                type="button"
-                class="modal-button modal-confirm"
-                id="cancelModalConfirm"
-            >
-                Ya, Ajukan
-            </button>
-
-        </div>
+        Pengajuan pembatalan tidak langsung membatalkan
+        reservasi. Petugas akan memeriksa dan
+        memberikan keputusan terlebih dahulu.
 
     </div>
-</div>
+
+    <div class="modal-actions">
+
+        <button
+            class="btn btn-outline"
+            type="button"
+            id="cancelClose"
+            autofocus
+        >
+            Tidak, Kembali
+        </button>
+
+        <button
+            class="btn btn-plum"
+            type="button"
+            id="cancelConfirm"
+        >
+            Ya, Ajukan
+        </button>
+
+    </div>
+
+</dialog>
 
 <script>
-(() => {
-    const modal = document.getElementById('cancelModal');
-    const closeButton = document.getElementById('cancelModalClose');
-    const confirmButton = document.getElementById('cancelModalConfirm');
 
-    if (!modal || !closeButton || !confirmButton) {
-        return;
-    }
+(() => {
+
+    const modal = document.getElementById('cancelModal');
+
+    const closeButton = document.getElementById(
+        'cancelClose'
+    );
+
+    const confirmButton = document.getElementById(
+        'cancelConfirm'
+    );
 
     let activeForm = null;
 
-    /*
-     * Buka custom modal ketika form pembatalan dikirim.
-     * Tidak menggunakan confirm() bawaan browser.
-     */
-    document.querySelectorAll('.cancel-form').forEach((form) => {
-        form.addEventListener('submit', (event) => {
-            event.preventDefault();
+    // Konfirmasi pengajuan pembatalan.
 
-            activeForm = form;
+    document.querySelectorAll('.cancel-form')
+        .forEach(form => {
 
-            modal.classList.add('show');
-            document.body.classList.add('modal-open');
+            form.addEventListener('submit', event => {
 
-            closeButton.focus();
+                event.preventDefault();
+
+                activeForm = form;
+
+                modal.showModal();
+
+            });
+
         });
+
+    closeButton.addEventListener('click', () => {
+
+        modal.close();
+
     });
 
-    /*
-     * Tutup modal.
-     */
-    function closeModal() {
-        modal.classList.remove('show');
-        document.body.classList.remove('modal-open');
+    modal.addEventListener('close', () => {
 
         activeForm = null;
-    }
 
-    closeButton.addEventListener('click', closeModal);
-
-    /*
-     * Klik area gelap di luar modal untuk menutup.
-     */
-    modal.addEventListener('click', (event) => {
-        if (event.target === modal) {
-            closeModal();
-        }
     });
 
-    /*
-     * Konfirmasi pengajuan.
-     * Form dikirim ke ajukan_pembatalan.php.
-     */
-    confirmButton.addEventListener('click', () => {
-        if (!activeForm) {
-            return;
+    modal.addEventListener('click', event => {
+
+        if (event.target === modal) {
+
+            const rect = modal.getBoundingClientRect();
+
+            if (
+                event.clientX < rect.left
+                || event.clientX > rect.right
+                || event.clientY < rect.top
+                || event.clientY > rect.bottom
+            ) {
+                modal.close();
+            }
         }
 
+    });
+
+    confirmButton.addEventListener('click', () => {
+
+        if (!activeForm) return;
+
         confirmButton.disabled = true;
+
         closeButton.disabled = true;
 
         confirmButton.textContent = 'Mengirim...';
 
         activeForm.submit();
+
     });
 
-    /*
-     * Tombol Escape untuk menutup modal.
-     */
-    document.addEventListener('keydown', (event) => {
-        if (
-            event.key === 'Escape'
-            && modal.classList.contains('show')
-        ) {
-            closeModal();
+    // Otomatis menuju detail reservasi jika
+    // dibuka melalui parameter ID dari dashboard.
+
+    const targetId = <?= json_encode(
+        $idDetail ? 'reservasi-' . $idDetail : ''
+    ) ?>;
+
+    if (targetId) {
+
+        const target = document.getElementById(targetId);
+
+        if (target) {
+
+            target.open = true;
+
+            target.scrollIntoView({
+                behavior: 'smooth',
+                block: 'start'
+            });
+
         }
-    });
+    }
+
 })();
+
 </script>
 
-<?php
-require_once dirname(__DIR__, 2) . '/includes/user/footer.php';
-?>
+<?php require $root . '/includes/user/footer.php'; ?>
