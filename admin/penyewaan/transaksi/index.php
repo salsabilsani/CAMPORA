@@ -339,7 +339,7 @@ $jumlahTransaksi = count($daftarTransaksi);
     </style>
 </head>
 <body>
-<div class="transaksi-layout">
+<div class="campora-admin-layout transaksi-layout">
     <?php require $root . '/includes/admin/sidebar.php'; ?>
 
     <div class="transaksi-content">

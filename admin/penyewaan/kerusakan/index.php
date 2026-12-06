@@ -338,7 +338,7 @@ $kelompok = [
 </head>
 
 <body>
-<div class="damage-layout">
+<div class="campora-admin-layout damage-layout">
     <?php require $root . '/includes/admin/sidebar.php'; ?>
 
     <div class="damage-content">

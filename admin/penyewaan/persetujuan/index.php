@@ -286,7 +286,7 @@ $prosesTolakSiap = is_file(__DIR__ . '/proses_tolak.php');
     </style>
 </head>
 <body>
-<div class="approval-layout">
+<div class="campora-admin-layout approval-layout">
     <?php require $root . '/includes/admin/sidebar.php'; ?>
 
     <div class="approval-content">

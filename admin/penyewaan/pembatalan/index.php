@@ -395,11 +395,115 @@ $kelompok = [
             .cancel-filters, .cancel-grid { grid-template-columns: 1fr; }
             .cancel-table th, .cancel-table td { padding: 12px; }
         }
+
+        /* Popup konfirmasi CAMPORA */
+        .cancel-modal-overlay {
+            position: fixed;
+            inset: 0;
+            z-index: 99999;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+            background: rgba(23, 38, 54, .58);
+        }
+
+        .cancel-modal-overlay[hidden] {
+            display: none !important;
+        }
+
+        .cancel-modal {
+            width: 100%;
+            max-width: 460px;
+            padding: 28px;
+            border: 1px solid #ead8ca;
+            border-radius: 22px;
+            background: #fffaf6;
+            color: #172636;
+            box-shadow: 0 20px 60px rgba(23, 38, 54, .22);
+            animation: cancelModalIn .18s ease-out;
+        }
+
+        .cancel-modal h2 {
+            margin: 0 0 14px;
+            color: #172636;
+            font-size: 24px;
+            line-height: 1.3;
+        }
+
+        .cancel-modal-message {
+            margin: 0;
+            color: #66564c;
+            font-size: 15px;
+            line-height: 1.7;
+            overflow-wrap: anywhere;
+        }
+
+        .cancel-modal-amount {
+            margin: 12px 0 0;
+            color: #90315f;
+            font-size: 25px;
+            font-weight: 800;
+        }
+
+        .cancel-modal-actions {
+            display: flex;
+            justify-content: flex-end;
+            gap: 10px;
+            margin-top: 26px;
+        }
+
+        .cancel-modal-actions button {
+            min-height: 44px;
+            padding: 10px 18px;
+            border: 1px solid #ddbdcc;
+            border-radius: 999px;
+            background: #f2e4db;
+            color: #90315f;
+            font: inherit;
+            font-weight: 700;
+            cursor: pointer;
+        }
+
+        .cancel-modal-actions .cancel-modal-confirm {
+            border-color: #ff7ba5;
+            background: #ff7ba5;
+            color: #172636;
+        }
+
+        .cancel-modal-actions button:hover {
+            filter: brightness(.97);
+        }
+
+        @keyframes cancelModalIn {
+            from {
+                opacity:  0;
+                transform: translateY(8px) scale(.98);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0) scale(1);
+            }
+        }
+
+        @media (max-width: 480px) {
+            .cancel-modal {
+                padding: 22px;
+            }
+
+            .cancel-modal-actions {
+                flex-direction: column-reverse;
+            }
+
+            .cancel-modal-actions button {
+                width: 100%;
+            }
+        }
     </style>
 </head>
 
 <body>
-<div class="cancel-layout">
+<div class="campora-admin-layout cancel-layout">
     <?php require $root . '/includes/admin/sidebar.php'; ?>
 
     <div class="cancel-content">
@@ -863,6 +967,52 @@ $kelompok = [
     </div>
 </div>
 
+<div
+    class="cancel-modal-overlay"
+    id="cancel-confirm-modal"
+    hidden
+    aria-hidden="true"
+>
+    <section
+        class="cancel-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cancel-modal-title"
+        aria-describedby="cancel-modal-message"
+    >
+        <h2 id="cancel-modal-title">
+            Konfirmasi pembatalan
+        </h2>
+
+        <p
+            class="cancel-modal-message"
+            id="cancel-modal-message"
+        ></p>
+
+        <p
+            class="cancel-modal-amount"
+            id="cancel-modal-amount"
+        ></p>
+
+        <div class="cancel-modal-actions">
+            <button
+                type="button"
+                id="cancel-modal-close"
+            >
+                Batal
+            </button>
+
+            <button
+                type="button"
+                class="cancel-modal-confirm"
+                id="cancel-modal-confirm"
+            >
+                Ya, terima pembatalan
+            </button>
+        </div>
+    </section>
+</div>
+
 <script>
 (() => {
     const tabs = [...document.querySelectorAll('[data-tab]')];
@@ -956,35 +1106,112 @@ $kelompok = [
         });
     });
 
-    document.querySelectorAll('[data-form-keputusan]').forEach(form => {
-        form.addEventListener('submit', event => {
-            const aksi = event.submitter?.dataset.aksi;
+    const modal = document.getElementById('cancel-confirm-modal');
+const modalTitle = document.getElementById('cancel-modal-title');
+const modalMessage = document.getElementById('cancel-modal-message');
+const modalAmount = document.getElementById('cancel-modal-amount');
+const modalClose = document.getElementById('cancel-modal-close');
+const modalConfirm = document.getElementById('cancel-modal-confirm');
 
-            if (!aksi) {
-                event.preventDefault();
-                return;
-            }
+let formPending = null;
+let buttonPending = null;
 
-            const catatan = form.querySelector('textarea[name="catatan"]');
+function tutupPopup() {
+    modal.hidden = true;
+    modal.setAttribute('aria-hidden', 'true');
 
-            if (aksi === 'tolak' && catatan.value.trim() === '') {
-                event.preventDefault();
-                alert('Alasan penolakan wajib diisi.');
-                catatan.focus();
-                return;
-            }
+    formPending = null;
+    buttonPending = null;
+}
 
-            const pesan = aksi === 'terima'
-                ? `Terima pembatalan ${form.dataset.kode}? ` +
-                  `Alokasi unit akan dilepas. Refund: ${form.dataset.refund}.`
-                : `Tolak pengajuan pembatalan ${form.dataset.kode}? ` +
-                  'Keputusan ini tidak membatalkan pesanan.';
+document.querySelectorAll('[data-form-keputusan]').forEach(form => {
+    form.addEventListener('submit', event => {
+        const tombol = event.submitter;
+        const aksi = tombol?.dataset.aksi;
 
-            if (!confirm(pesan)) {
-                event.preventDefault();
-            }
-        });
+        if (!aksi) {
+            event.preventDefault();
+            return;
+        }
+
+        // Jika sudah dikonfirmasi melalui popup,
+        // izinkan form dikirim seperti biasa.
+        if (form.dataset.confirmed === '1') {
+            delete form.dataset.confirmed;
+            return;
+        }
+
+        event.preventDefault();
+
+        const catatan = form.querySelector(
+            'textarea[name="catatan"]'
+        );
+
+        if (aksi === 'tolak' && catatan.value.trim() === '') {
+            alert('Alasan penolakan wajib diisi.');
+            catatan.focus();
+            return;
+        }
+
+        formPending = form;
+        buttonPending = tombol;
+
+        if (aksi === 'terima') {
+            modalTitle.textContent = 'Konfirmasi pembatalan';
+
+            modalMessage.textContent =
+                `Terima pembatalan ${form.dataset.kode}? ` +
+                'Alokasi unit akan dilepas. Refund akan dicatat ' +
+                'sesuai nominal pembayaran.';
+
+            modalAmount.textContent = form.dataset.refund || '';
+
+            modalConfirm.textContent = 'Ya, terima pembatalan';
+        } else {
+            modalTitle.textContent = 'Tolak pengajuan';
+
+            modalMessage.textContent =
+                `Yakin ingin menolak pengajuan pembatalan ` +
+                `${form.dataset.kode}? Pesanan tidak akan dibatalkan.`;
+
+            modalAmount.textContent = '';
+
+            modalConfirm.textContent = 'Ya, tolak pengajuan';
+        }
+
+        modal.hidden = false;
+        modal.setAttribute('aria-hidden', 'false');
+
+        modalClose.focus();
     });
+});
+
+modalClose.addEventListener('click', tutupPopup);
+
+modal.addEventListener('click', event => {
+    if (event.target === modal) {
+        tutupPopup();
+    }
+});
+
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !modal.hidden) {
+        tutupPopup();
+    }
+});
+
+modalConfirm.addEventListener('click', () => {
+    if (!formPending || !buttonPending) return;
+
+    const form = formPending;
+    const tombol = buttonPending;
+
+    tutupPopup();
+
+    form.dataset.confirmed = '1';
+
+    form.requestSubmit(tombol);
+});
 
     saring();
 })();

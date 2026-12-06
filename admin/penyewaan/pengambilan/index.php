@@ -399,7 +399,7 @@ foreach ($daftarPesanan as $pesanan) {
     </style>
 </head>
 <body>
-<div class="ambil-layout">
+<div class="campora-admin-layout ambil-layout">
     <?php require $root . '/includes/admin/sidebar.php'; ?>
 
     <div class="ambil-content">

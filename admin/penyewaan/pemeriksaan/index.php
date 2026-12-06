@@ -438,7 +438,7 @@ $jumlahPesanan = count($daftarPesanan);
 </head>
 
 <body>
-<div class="inspection-layout">
+<div class="campora-admin-layout inspection-layout">
     <?php require $root . '/includes/admin/sidebar.php'; ?>
 
     <div class="inspection-content">

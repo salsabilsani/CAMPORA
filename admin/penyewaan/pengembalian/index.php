@@ -508,7 +508,7 @@ unset($pesanan);
 </head>
 
 <body>
-<div class="return-layout">
+<div class="campora-admin-layout return-layout">
     <?php require $root . '/includes/admin/sidebar.php'; ?>
 
     <div class="return-content">
