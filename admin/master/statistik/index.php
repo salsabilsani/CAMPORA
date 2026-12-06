@@ -2,12 +2,18 @@
 declare(strict_types=1);
 
 $root = dirname(__DIR__, 3);
+
 require_once $root . '/includes/akses.php';
 
 wajibRole($koneksi, ['admin']);
 
 date_default_timezone_set('Asia/Jakarta');
+
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+
+// ==================================================
+// FUNGSI PENDUKUNG
+// ==================================================
 
 function stEscape($nilai): string
 {
@@ -36,10 +42,14 @@ function stQuery(
     string $akhir
 ): array {
     $stmt = $db->prepare($sql);
+
     $stmt->bind_param('ss', $awal, $akhir);
+
     $stmt->execute();
 
-    $baris = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $baris = $stmt->get_result()
+        ->fetch_all(MYSQLI_ASSOC);
+
     $stmt->close();
 
     return $baris;
@@ -54,7 +64,11 @@ function stBacaTanggal($nilai): ?DateTimeImmutable
         return null;
     }
 
-    $tanggal = DateTimeImmutable::createFromFormat('!Y-m-d', $nilai);
+    $tanggal = DateTimeImmutable::createFromFormat(
+        '!Y-m-d',
+        $nilai
+    );
+
     $kesalahan = DateTimeImmutable::getLastErrors();
 
     if (
@@ -71,17 +85,28 @@ function stBacaTanggal($nilai): ?DateTimeImmutable
         return null;
     }
 
-    // Sesuai rentang tanggal MySQL.
     $tahun = (int) $tanggal->format('Y');
 
-    return $tahun >= 1000 && $tahun <= 9998 ? $tanggal : null;
+    return $tahun >= 1000 && $tahun <= 9998
+        ? $tanggal
+        : null;
 }
 
-$hariIni = new DateTimeImmutable('today');
-$awalDefault = $hariIni->modify('first day of this month');
+// ==================================================
+// FILTER PERIODE
+// ==================================================
 
-$awalInput = $_GET['awal'] ?? $awalDefault->format('Y-m-d');
-$akhirInput = $_GET['akhir'] ?? $hariIni->format('Y-m-d');
+$hariIni = new DateTimeImmutable('today');
+
+$awalDefault = $hariIni->modify(
+    'first day of this month'
+);
+
+$awalInput = $_GET['awal']
+    ?? $awalDefault->format('Y-m-d');
+
+$akhirInput = $_GET['akhir']
+    ?? $hariIni->format('Y-m-d');
 
 $tanggalAwal = stBacaTanggal($awalInput);
 $tanggalAkhir = stBacaTanggal($akhirInput);
@@ -89,9 +114,14 @@ $tanggalAkhir = stBacaTanggal($akhirInput);
 $errorFilter = '';
 
 if (!$tanggalAwal || !$tanggalAkhir) {
-    $errorFilter = 'Tanggal tidak valid. Periode dikembalikan ke bulan berjalan.';
+
+    $errorFilter =
+        'Tanggal tidak valid. Periode dikembalikan ke bulan berjalan.';
+
 } elseif ($tanggalAwal > $tanggalAkhir) {
-    $errorFilter = 'Tanggal awal tidak boleh melewati tanggal akhir. '
+
+    $errorFilter =
+        'Tanggal awal tidak boleh melewati tanggal akhir. '
         . 'Periode dikembalikan ke bulan berjalan.';
 }
 
@@ -105,22 +135,27 @@ $akhirForm = $tanggalAkhir->format('Y-m-d');
 
 $awalSql = $tanggalAwal->format('Y-m-d 00:00:00');
 
-// Batas akhir eksklusif: seluruh transaksi pada tanggal akhir tetap masuk.
 $akhirSql = $tanggalAkhir
     ->modify('+1 day')
     ->format('Y-m-d 00:00:00');
 
-$jumlahHari = (int) $tanggalAwal->diff($tanggalAkhir)->days + 1;
+$jumlahHari = (int) $tanggalAwal
+    ->diff($tanggalAkhir)->days + 1;
+
 $perBulan = $jumlahHari > 31;
 
-// Nilai format ini ditentukan aplikasi, bukan dari input pengguna.
 $formatSql = $perBulan ? '%Y-%m' : '%Y-%m-%d';
 $formatKunci = $perBulan ? 'Y-m' : 'Y-m-d';
 $namaKelompok = $perBulan ? 'bulan' : 'hari';
 
-$periodeTeks = $tanggalAwal->format('d/m/Y')
+$periodeTeks =
+    $tanggalAwal->format('d/m/Y')
     . ' – '
     . $tanggalAkhir->format('d/m/Y');
+
+// ==================================================
+// STATUS RESERVASI
+// ==================================================
 
 $daftarStatus = [
     'menunggu_persetujuan' => [
@@ -128,31 +163,37 @@ $daftarStatus = [
         'warna' => '#b77c20',
         'jumlah' => 0,
     ],
+
     'confirmed' => [
         'label' => 'Disetujui',
         'warna' => '#43876c',
         'jumlah' => 0,
     ],
+
     'diambil' => [
         'label' => 'Diambil',
         'warna' => '#427d9a',
         'jumlah' => 0,
     ],
+
     'pengembalian' => [
         'label' => 'Proses pengembalian',
         'warna' => '#8561a8',
         'jumlah' => 0,
     ],
+
     'selesai' => [
         'label' => 'Selesai',
         'warna' => '#315c4a',
         'jumlah' => 0,
     ],
+
     'ditolak_admin' => [
         'label' => 'Ditolak admin',
         'warna' => '#b62038',
         'jumlah' => 0,
     ],
+
     'cancelled' => [
         'label' => 'Dibatalkan',
         'warna' => '#8b6c70',
@@ -160,7 +201,12 @@ $daftarStatus = [
     ],
 ];
 
+// ==================================================
+// MENYIAPKAN DATA REKAP
+// ==================================================
+
 $rekap = [];
+
 $kursor = $perBulan
     ? $tanggalAwal->modify('first day of this month')
     : $tanggalAwal;
@@ -170,42 +216,76 @@ $batasKelompok = $perBulan
     : $tanggalAkhir;
 
 while ($kursor <= $batasKelompok) {
+
     $kunci = $kursor->format($formatKunci);
 
     $rekap[$kunci] = [
-        'label' => $kursor->format($perBulan ? 'm/Y' : 'd/m/Y'),
+        'label' => $kursor->format(
+            $perBulan ? 'm/Y' : 'd/m/Y'
+        ),
         'pesanan' => 0,
         'pembayaran' => 0,
         'refund' => 0,
     ];
 
-    $kursor = $kursor->modify($perBulan ? '+1 month' : '+1 day');
+    $kursor = $kursor->modify(
+        $perBulan ? '+1 month' : '+1 day'
+    );
 }
 
 $totalPesanan = 0;
 $totalPembayaran = 0;
 $totalRefund = 0;
+
+$refundPending = 0;
+$jumlahRefundPending = 0;
+$refundTanpaTanggal = 0;
+
 $penerimaanBersih = 0;
+
 $alatTeratas = [];
+
 $gagalMemuat = false;
 $transaksiAktif = false;
 
+// ==================================================
+// MENGAMBIL DATA STATISTIK
+// ==================================================
+
 try {
-    // Membaca seluruh bagian halaman dari snapshot data yang sama.
-    $koneksi->query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-    $koneksi->begin_transaction(MYSQLI_TRANS_START_WITH_CONSISTENT_SNAPSHOT);
+
+    // Seluruh statistik dibaca dari snapshot yang sama.
+
+    $koneksi->query(
+        'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'
+    );
+
+    $koneksi->begin_transaction(
+        MYSQLI_TRANS_START_WITH_CONSISTENT_SNAPSHOT
+    );
+
     $transaksiAktif = true;
+
+    // Jumlah pesanan per periode.
 
     $pesananPerPeriode = stQuery(
         $koneksi,
         "
             SELECT
-                DATE_FORMAT(dibuat_pada, '$formatSql') AS periode,
+                DATE_FORMAT(
+                    dibuat_pada,
+                    '$formatSql'
+                ) AS periode,
+
                 COUNT(*) AS jumlah
+
             FROM reservasi
+
             WHERE dibuat_pada >= ?
-              AND dibuat_pada < ?
+            AND dibuat_pada < ?
+
             GROUP BY periode
+
             ORDER BY periode
         ",
         $awalSql,
@@ -213,6 +293,7 @@ try {
     );
 
     foreach ($pesananPerPeriode as $baris) {
+
         $kunci = $baris['periode'];
         $jumlah = (int) $baris['jumlah'];
 
@@ -223,13 +304,20 @@ try {
         $totalPesanan += $jumlah;
     }
 
+    // Status pesanan.
+
     $statusPesanan = stQuery(
         $koneksi,
         "
-            SELECT status_reservasi, COUNT(*) AS jumlah
+            SELECT
+                status_reservasi,
+                COUNT(*) AS jumlah
+
             FROM reservasi
+
             WHERE dibuat_pada >= ?
-              AND dibuat_pada < ?
+            AND dibuat_pada < ?
+
             GROUP BY status_reservasi
         ",
         $awalSql,
@@ -237,30 +325,45 @@ try {
     );
 
     foreach ($statusPesanan as $baris) {
+
         $status = $baris['status_reservasi'];
 
         if (!isset($daftarStatus[$status])) {
+
             $daftarStatus[$status] = [
-                'label' => ucwords(str_replace('_', ' ', $status)),
+                'label' => ucwords(
+                    str_replace('_', ' ', $status)
+                ),
                 'warna' => '#777777',
                 'jumlah' => 0,
             ];
         }
 
-        $daftarStatus[$status]['jumlah'] = (int) $baris['jumlah'];
+        $daftarStatus[$status]['jumlah'] =
+            (int) $baris['jumlah'];
     }
+
+    // Pembayaran masuk yang berhasil.
 
     $pembayaranPerPeriode = stQuery(
         $koneksi,
         "
             SELECT
-                DATE_FORMAT(dibayar_pada, '$formatSql') AS periode,
+                DATE_FORMAT(
+                    dibayar_pada,
+                    '$formatSql'
+                ) AS periode,
+
                 SUM(nominal) AS nominal
+
             FROM pembayaran
+
             WHERE status_pembayaran = 'berhasil'
-              AND dibayar_pada >= ?
-              AND dibayar_pada < ?
+            AND dibayar_pada >= ?
+            AND dibayar_pada < ?
+
             GROUP BY periode
+
             ORDER BY periode
         ",
         $awalSql,
@@ -268,6 +371,7 @@ try {
     );
 
     foreach ($pembayaranPerPeriode as $baris) {
+
         $kunci = $baris['periode'];
         $nominal = (int) $baris['nominal'];
 
@@ -278,16 +382,28 @@ try {
         $totalPembayaran += $nominal;
     }
 
+    // Hanya refund berhasil yang menjadi pengeluaran.
+    // Tanggal menggunakan waktu penyelesaian refund.
+
     $refundPerPeriode = stQuery(
         $koneksi,
         "
             SELECT
-                DATE_FORMAT(diproses_pada, '$formatSql') AS periode,
+                DATE_FORMAT(
+                    diselesaikan_pada,
+                    '$formatSql'
+                ) AS periode,
+
                 SUM(nominal) AS nominal
+
             FROM refund
-            WHERE diproses_pada >= ?
-              AND diproses_pada < ?
+
+            WHERE status_refund = 'berhasil'
+            AND diselesaikan_pada >= ?
+            AND diselesaikan_pada < ?
+
             GROUP BY periode
+
             ORDER BY periode
         ",
         $awalSql,
@@ -295,6 +411,7 @@ try {
     );
 
     foreach ($refundPerPeriode as $baris) {
+
         $kunci = $baris['periode'];
         $nominal = (int) $baris['nominal'];
 
@@ -305,12 +422,53 @@ try {
         $totalRefund += $nominal;
     }
 
-    /*
-     * Gunakan waktu pengambilan aktual.
-     * Alokasi yang sudah dilepas tetap dihitung sebagai riwayat.
-     * Pesanan selesai tetap masuk karena diambil_pada tetap tersimpan.
-     * Isi paket ikut terhitung melalui unit fisiknya.
-     */
+    // Saldo kewajiban refund seluruh tanggal.
+
+    $saldoRefund = $koneksi->query("
+        SELECT
+
+            COALESCE(
+                SUM(
+                    CASE
+                        WHEN status_refund = 'diproses'
+                        THEN nominal
+                        ELSE 0
+                    END
+                ),
+                0
+            ) AS nominal_pending,
+
+            COUNT(
+                CASE
+                    WHEN status_refund = 'diproses'
+                    THEN 1
+                END
+            ) AS jumlah_pending,
+
+            COUNT(
+                CASE
+                    WHEN status_refund = 'berhasil'
+                    AND diselesaikan_pada IS NULL
+                    THEN 1
+                END
+            ) AS tanpa_tanggal
+
+        FROM refund
+
+    ")->fetch_assoc();
+
+    $refundPending =
+        (int) $saldoRefund['nominal_pending'];
+
+    $jumlahRefundPending =
+        (int) $saldoRefund['jumlah_pending'];
+
+    $refundTanpaTanggal =
+        (int) $saldoRefund['tanpa_tanggal'];
+
+    // Alat paling sering disewa.
+    // Isi paket dihitung berdasarkan unit fisik.
+
     $alatTeratas = stQuery(
         $koneksi,
         "
@@ -318,22 +476,39 @@ try {
                 a.id_alat,
                 a.nama_alat,
                 COUNT(*) AS jumlah_unit,
-                COUNT(DISTINCT r.id_reservasi) AS jumlah_pesanan
+
+                COUNT(
+                    DISTINCT r.id_reservasi
+                ) AS jumlah_pesanan
+
             FROM reservasi AS r
+
             INNER JOIN alokasi_unit AS au
                 ON au.id_reservasi = r.id_reservasi
+
             INNER JOIN unit_alat AS u
                 ON u.id_unit = au.id_unit
+
             INNER JOIN alat AS a
                 ON a.id_alat = u.id_alat
+
             WHERE r.diambil_pada >= ?
-              AND r.diambil_pada < ?
-              AND (
-                  au.dilepas_pada IS NULL
-                  OR au.dilepas_pada > r.diambil_pada
-              )
-            GROUP BY a.id_alat, a.nama_alat
-            ORDER BY jumlah_unit DESC, jumlah_pesanan DESC, a.nama_alat ASC
+            AND r.diambil_pada < ?
+
+            AND (
+                au.dilepas_pada IS NULL
+                OR au.dilepas_pada > r.diambil_pada
+            )
+
+            GROUP BY
+                a.id_alat,
+                a.nama_alat
+
+            ORDER BY
+                jumlah_unit DESC,
+                jumlah_pesanan DESC,
+                a.nama_alat ASC
+
             LIMIT 5
         ",
         $awalSql,
@@ -341,49 +516,75 @@ try {
     );
 
     $koneksi->commit();
+
     $transaksiAktif = false;
 
-    $penerimaanBersih = $totalPembayaran - $totalRefund;
+    $penerimaanBersih =
+        $totalPembayaran - $totalRefund;
+
 } catch (Throwable $e) {
+
     if ($transaksiAktif) {
+
         try {
             $koneksi->rollback();
+
         } catch (Throwable $rollbackError) {
+
             error_log(
-                'CAMPORA rollback statistik: ' . $rollbackError->getMessage()
+                'CAMPORA rollback statistik: '
+                . $rollbackError->getMessage()
             );
         }
     }
 
-    error_log('CAMPORA statistik: ' . $e->getMessage());
+    error_log(
+        'CAMPORA statistik: ' . $e->getMessage()
+    );
+
     $gagalMemuat = true;
+
     http_response_code(500);
 }
+
+// ==================================================
+// SKALA GRAFIK
+// ==================================================
 
 $maksPesanan = 0;
 
 foreach ($rekap as $baris) {
-    $maksPesanan = max($maksPesanan, $baris['pesanan']);
+    $maksPesanan = max(
+        $maksPesanan,
+        $baris['pesanan']
+    );
 }
 
 $maksAlat = $alatTeratas
     ? max(array_map(
-        static fn (array $baris): int => (int) $baris['jumlah_unit'],
+        static fn(array $baris): int =>
+            (int) $baris['jumlah_unit'],
         $alatTeratas
     ))
     : 0;
 
-// Tinggi skala grafik selalu minimal 1 supaya tidak membagi dengan nol.
 $skalaPesanan = max(1, $maksPesanan);
 ?>
+
 <!DOCTYPE html>
 <html lang="id">
+
 <head>
+
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1">
+
     <title>Statistik Penyewaan | CAMPORA</title>
 
     <style>
+
         body.campora-admin-layout {
             background: #f5efe9;
             color: #172636;
@@ -426,11 +627,16 @@ $skalaPesanan = max(1, $maksPesanan);
             overflow: hidden;
         }
 
+        /* FILTER */
+
         .st-filter {
             display: grid;
-            grid-template-columns: minmax(160px, 1fr)
-                                   minmax(160px, 1fr)
-                                   auto;
+
+            grid-template-columns:
+                minmax(160px, 1fr)
+                minmax(160px, 1fr)
+                auto;
+
             align-items: end;
             gap: 18px;
             padding: 24px;
@@ -491,15 +697,20 @@ $skalaPesanan = max(1, $maksPesanan);
             filter: brightness(.97);
         }
 
+        /* KARTU STATISTIK */
+
         .st-cards {
             display: grid;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 18px;
+
+            grid-template-columns:
+                repeat(5, minmax(0, 1fr));
+
+            gap: 12px;
             margin-bottom: 24px;
         }
 
         .st-card {
-            padding: 24px;
+            padding: 17px;
             border: 1px solid #e8cdbb;
             border-radius: 20px;
             background: #fffaf5;
@@ -507,7 +718,12 @@ $skalaPesanan = max(1, $maksPesanan);
 
         .st-card.utama {
             color: #fffaf5;
-            background: linear-gradient(125deg, #282437, #71344f);
+
+            background: linear-gradient(
+                125deg,
+                #282437,
+                #71344f
+            );
         }
 
         .st-card h2 {
@@ -535,6 +751,8 @@ $skalaPesanan = max(1, $maksPesanan);
         .st-card.utama p {
             color: #f0dfe7;
         }
+
+        /* PANEL */
 
         .st-panel-head {
             padding: 24px 26px 16px;
@@ -568,7 +786,10 @@ $skalaPesanan = max(1, $maksPesanan);
 
         .st-grid {
             display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
+
+            grid-template-columns:
+                repeat(2, minmax(0, 1fr));
+
             gap: 24px;
         }
 
@@ -583,6 +804,8 @@ $skalaPesanan = max(1, $maksPesanan);
             color: #756458;
             line-height: 1.7;
         }
+
+        /* GRAFIK PESANAN */
 
         .st-chart-wrap {
             padding: 0 26px 24px;
@@ -618,7 +841,9 @@ $skalaPesanan = max(1, $maksPesanan);
             display: flex;
             align-items: flex-end;
             justify-content: center;
+
             border-bottom: 1px solid #d9bfae;
+
             background: repeating-linear-gradient(
                 to top,
                 transparent 0,
@@ -641,7 +866,12 @@ $skalaPesanan = max(1, $maksPesanan);
             width: 42px;
             max-width: 80%;
             border-radius: 9px 9px 0 0;
-            background: linear-gradient(to top, #a53c6b, #ff8db4);
+
+            background: linear-gradient(
+                to top,
+                #a53c6b,
+                #ff8db4
+            );
         }
 
         .st-column-label {
@@ -651,6 +881,8 @@ $skalaPesanan = max(1, $maksPesanan);
             color: #66564c;
             white-space: nowrap;
         }
+
+        /* STATUS DAN ALAT TERATAS */
 
         .st-status-list,
         .st-rank-list {
@@ -693,7 +925,11 @@ $skalaPesanan = max(1, $maksPesanan);
         }
 
         .st-rank-fill {
-            background: linear-gradient(90deg, #a53c6b, #ff8db4);
+            background: linear-gradient(
+                90deg,
+                #a53c6b,
+                #ff8db4
+            );
         }
 
         .st-rank-small {
@@ -701,6 +937,8 @@ $skalaPesanan = max(1, $maksPesanan);
             color: #756458;
             font-size: .82rem;
         }
+
+        /* TABEL KEUANGAN */
 
         .st-table-scroll {
             overflow-x: auto;
@@ -751,9 +989,13 @@ $skalaPesanan = max(1, $maksPesanan);
             line-height: 1.6;
         }
 
+        /* RESPONSIVE */
+
         @media (max-width: 1200px) {
+
             .st-cards {
-                grid-template-columns: repeat(2, minmax(0, 1fr));
+                grid-template-columns:
+                    repeat(2, minmax(0, 1fr));
             }
 
             .st-grid {
@@ -763,6 +1005,7 @@ $skalaPesanan = max(1, $maksPesanan);
         }
 
         @media (max-width: 760px) {
+
             .st-main {
                 padding: 24px 16px;
             }
@@ -800,32 +1043,66 @@ $skalaPesanan = max(1, $maksPesanan);
                 grid-template-columns: 1fr;
             }
         }
+
     </style>
+
 </head>
 
 <body class="campora-admin-layout">
+
 <?php require $root . '/includes/admin/sidebar.php'; ?>
 
 <main class="st-main">
+
+    <!-- HEADER -->
+
     <header class="st-header">
+
         <h1>Statistik penyewaan</h1>
+
         <p class="st-subtitle">
-            Ringkasan pesanan, pembayaran, dan penggunaan alat.
+
+            Ringkasan pesanan, pembayaran,
+            dan penggunaan alat.
+
             <br>
+
             Periode <?= stEscape($periodeTeks) ?> · WIB
+
         </p>
+
     </header>
 
     <?php if ($errorFilter !== ''): ?>
+
         <div class="st-alert" role="alert">
             <?= stEscape($errorFilter) ?>
         </div>
+
     <?php endif; ?>
 
-    <section class="st-panel" aria-label="Filter periode statistik">
-        <form class="st-filter" action="index.php" method="get">
+    <!-- FILTER TANGGAL -->
+
+    <section
+        class="st-panel"
+        aria-label="Filter periode statistik"
+    >
+
+        <form
+            class="st-filter"
+            action="index.php"
+            method="get"
+        >
+
             <div>
-                <label class="st-label" for="tanggal-awal">Tanggal awal</label>
+
+                <label
+                    class="st-label"
+                    for="tanggal-awal"
+                >
+                    Tanggal awal
+                </label>
+
                 <input
                     class="st-input"
                     type="date"
@@ -836,10 +1113,18 @@ $skalaPesanan = max(1, $maksPesanan);
                     max="9998-12-31"
                     required
                 >
+
             </div>
 
             <div>
-                <label class="st-label" for="tanggal-akhir">Tanggal akhir</label>
+
+                <label
+                    class="st-label"
+                    for="tanggal-akhir"
+                >
+                    Tanggal akhir
+                </label>
+
                 <input
                     class="st-input"
                     type="date"
@@ -850,76 +1135,192 @@ $skalaPesanan = max(1, $maksPesanan);
                     max="9998-12-31"
                     required
                 >
+
             </div>
 
             <div class="st-actions">
-                <button class="st-btn utama" type="submit">Terapkan</button>
-                <a class="st-btn" href="index.php">Reset</a>
+
+                <button
+                    class="st-btn utama"
+                    type="submit"
+                >
+                    Terapkan
+                </button>
+
+                <a
+                    class="st-btn"
+                    href="index.php"
+                >
+                    Reset
+                </a>
+
             </div>
+
         </form>
+
     </section>
 
     <?php if ($gagalMemuat): ?>
+
         <div class="st-alert error" role="alert">
-            Statistik belum dapat dimuat. Silakan muat ulang halaman.
-            Angka tidak ditampilkan agar data yang belum lengkap tidak terbaca
-            sebagai hasil statistik.
+            Statistik belum dapat dimuat.
+            Silakan muat ulang halaman.
+            Angka tidak ditampilkan agar data yang
+            belum lengkap tidak terbaca sebagai hasil statistik.
         </div>
+
     <?php else: ?>
 
-        <section class="st-cards" aria-label="Ringkasan statistik">
+        <!-- RINGKASAN STATISTIK -->
+
+        <section
+            class="st-cards"
+            aria-label="Ringkasan statistik"
+        >
+
             <article class="st-card utama">
+
                 <h2>Total pesanan</h2>
+
                 <strong class="st-value">
                     <?= stAngka($totalPesanan) ?>
                 </strong>
-                <p>Pesanan yang dibuat dalam periode, termasuk ditolak dan dibatalkan.</p>
+
+                <p>
+                    Pesanan yang dibuat dalam periode,
+                    termasuk ditolak dan dibatalkan.
+                </p>
+
             </article>
 
             <article class="st-card">
+
                 <h2>Pembayaran masuk</h2>
+
                 <strong class="st-value">
                     <?= stRupiah($totalPembayaran) ?>
                 </strong>
-                <p>Berdasarkan waktu pembayaran berhasil.</p>
+
+                <p>
+                    Berdasarkan waktu pembayaran berhasil.
+                </p>
+
             </article>
 
             <article class="st-card">
-                <h2>Total refund</h2>
+
+                <h2>Refund berhasil</h2>
+
                 <strong class="st-value">
                     <?= stRupiah($totalRefund) ?>
                 </strong>
-                <p>Berdasarkan waktu refund diproses.</p>
+
+                <p>
+                    Berdasarkan tanggal penyelesaian refund.
+                </p>
+
             </article>
 
             <article class="st-card">
-                <h2>Penerimaan bersih</h2>
-                <strong class="st-value <?= $penerimaanBersih < 0 ? 'st-negatif' : '' ?>">
-                    <?= stRupiah($penerimaanBersih) ?>
+
+                <h2>Menunggu refund</h2>
+
+                <strong class="st-value">
+                    <?= stRupiah($refundPending) ?>
                 </strong>
-                <p>Pembayaran dikurangi refund. Belum termasuk biaya operasional.</p>
+
+                <p>
+                    <?= stAngka($jumlahRefundPending) ?>
+                    transaksi · saldo kewajiban saat ini
+                    (semua tanggal).
+                </p>
+
+                <p>
+                    <a
+                        href="../../penyewaan/pembatalan/index.php?tab=refund_pending"
+                        style="color:#732553;font-weight:700"
+                    >
+                        Proses refund →
+                    </a>
+                </p>
+
             </article>
+
+            <article class="st-card">
+
+                <h2>Penerimaan bersih</h2>
+
+                <strong class="st-value <?= $penerimaanBersih < 0
+                    ? 'st-negatif'
+                    : '' ?>">
+
+                    <?= stRupiah($penerimaanBersih) ?>
+
+                </strong>
+
+                <p>
+                    Pembayaran dikurangi refund berhasil.
+                    Bukan laba.
+                </p>
+
+            </article>
+
         </section>
 
-        <section class="st-panel" aria-labelledby="judul-perkembangan">
+        <?php if ($refundTanpaTanggal > 0): ?>
+
+            <div class="st-alert error" role="alert">
+
+                Ada <?= stAngka($refundTanpaTanggal) ?>
+                refund berhasil tanpa tanggal penyelesaian.
+
+                Data tersebut belum masuk rekap periode.
+                Jangan mengisi tanggal tanpa bukti.
+
+            </div>
+
+        <?php endif; ?>
+
+        <!-- GRAFIK PERKEMBANGAN PESANAN -->
+
+        <section
+            class="st-panel"
+            aria-labelledby="judul-perkembangan"
+        >
+
             <div class="st-panel-head">
-                <h2 id="judul-perkembangan">Perkembangan pesanan</h2>
+
+                <h2 id="judul-perkembangan">
+                    Perkembangan pesanan
+                </h2>
+
                 <p class="st-note">
                     Jumlah pesanan berdasarkan tanggal dibuat,
-                    ditampilkan per <?= stEscape($namaKelompok) ?>.
+                    ditampilkan per
+                    <?= stEscape($namaKelompok) ?>.
                     Angka di atas batang menunjukkan jumlah pesanan.
                 </p>
+
             </div>
 
             <?php if ($totalPesanan === 0): ?>
+
                 <p class="st-empty">
                     Belum ada pesanan yang dibuat dalam periode ini.
                 </p>
+
             <?php else: ?>
+
                 <div class="st-chart-wrap">
+
                     <p class="st-chart-scale">
-                        Skala batang: 0–<?= stAngka($skalaPesanan) ?> pesanan.
-                        Geser grafik ke samping jika seluruh periode belum terlihat.
+
+                        Skala batang:
+                        0–<?= stAngka($skalaPesanan) ?> pesanan.
+
+                        Geser grafik ke samping jika
+                        seluruh periode belum terlihat.
+
                     </p>
 
                     <div
@@ -928,106 +1329,200 @@ $skalaPesanan = max(1, $maksPesanan);
                         role="region"
                         aria-label="Grafik jumlah pesanan per <?= stEscape($namaKelompok) ?>"
                     >
+
                         <div class="st-chart">
+
                             <?php foreach ($rekap as $baris): ?>
+
                                 <?php
+
                                 $tinggi = $baris['pesanan'] > 0
                                     ? max(
                                         1,
                                         (int) round(
-                                            $baris['pesanan'] / $skalaPesanan * 210
+                                            $baris['pesanan']
+                                            / $skalaPesanan
+                                            * 210
                                         )
                                     )
                                     : 0;
+
                                 ?>
+
                                 <div class="st-column">
+
                                     <span class="st-column-value">
                                         <?= stAngka($baris['pesanan']) ?>
                                     </span>
 
                                     <div class="st-plot">
+
                                         <span
                                             class="st-bar"
-                                            style="height: <?= $tinggi ?>px"
+                                            style="height:<?= $tinggi ?>px"
                                             aria-hidden="true"
                                         ></span>
+
                                     </div>
 
                                     <span class="st-column-label">
                                         <?= stEscape($baris['label']) ?>
                                     </span>
+
                                 </div>
+
                             <?php endforeach; ?>
+
                         </div>
+
                     </div>
+
                 </div>
+
             <?php endif; ?>
+
         </section>
 
         <div class="st-grid">
-            <section class="st-panel" aria-labelledby="judul-status">
+
+            <!-- STATUS PESANAN -->
+
+            <section
+                class="st-panel"
+                aria-labelledby="judul-status"
+            >
+
                 <div class="st-panel-head">
-                    <h2 id="judul-status">Status pesanan</h2>
+
+                    <h2 id="judul-status">
+                        Status pesanan
+                    </h2>
+
                     <p class="st-note">
-                        Status saat ini dari pesanan yang dibuat dalam periode terpilih.
+                        Status saat ini dari pesanan
+                        yang dibuat dalam periode terpilih.
                     </p>
+
                 </div>
 
                 <?php if ($totalPesanan === 0): ?>
+
                     <p class="st-empty">
                         Belum ada pesanan untuk ditampilkan.
                     </p>
+
                 <?php else: ?>
+
                     <ul class="st-status-list">
+
                         <?php foreach ($daftarStatus as $status): ?>
+
                             <?php
-                            $persen = $status['jumlah'] / $totalPesanan * 100;
-                            $lebar = number_format($persen, 4, '.', '');
+
+                            $persen =
+                                $status['jumlah']
+                                / $totalPesanan
+                                * 100;
+
+                            $lebar = number_format(
+                                $persen,
+                                4,
+                                '.',
+                                ''
+                            );
+
                             ?>
+
                             <li class="st-status-item">
+
                                 <div class="st-row-title">
-                                    <span><?= stEscape($status['label']) ?></span>
+
+                                    <span>
+                                        <?= stEscape($status['label']) ?>
+                                    </span>
+
                                     <strong>
+
                                         <?= stAngka($status['jumlah']) ?>
-                                        · <?= number_format($persen, 1, ',', '.') ?>%
+
+                                        ·
+
+                                        <?= number_format(
+                                            $persen,
+                                            1,
+                                            ',',
+                                            '.'
+                                        ) ?>%
+
                                     </strong>
+
                                 </div>
 
-                                <div class="st-track" aria-hidden="true">
+                                <div
+                                    class="st-track"
+                                    aria-hidden="true"
+                                >
+
                                     <span
                                         class="st-fill"
                                         style="
-                                            width: <?= $lebar ?>%;
-                                            background: <?= stEscape($status['warna']) ?>;
+                                            width:<?= $lebar ?>%;
+                                            background:<?= stEscape($status['warna']) ?>;
                                         "
                                     ></span>
+
                                 </div>
+
                             </li>
+
                         <?php endforeach; ?>
+
                     </ul>
+
                 <?php endif; ?>
+
             </section>
 
-            <section class="st-panel" aria-labelledby="judul-alat">
+            <!-- ALAT PALING SERING DISEWA -->
+
+            <section
+                class="st-panel"
+                aria-labelledby="judul-alat"
+            >
+
                 <div class="st-panel-head">
-                    <h2 id="judul-alat">Alat paling sering disewa</h2>
+
+                    <h2 id="judul-alat">
+                        Alat paling sering disewa
+                    </h2>
+
                     <p class="st-note">
-                        Lima alat teratas berdasarkan jumlah unit yang diserahkan
-                        dalam periode, termasuk alat di dalam paket.
+                        Lima alat teratas berdasarkan jumlah
+                        unit yang diserahkan dalam periode,
+                        termasuk alat di dalam paket.
                     </p>
+
                 </div>
 
                 <?php if (!$alatTeratas): ?>
+
                     <p class="st-empty">
                         Belum ada penyerahan alat dalam periode ini.
                         Pesanan yang baru disetujui belum ikut dihitung.
                     </p>
+
                 <?php else: ?>
+
                     <ol class="st-rank-list">
+
                         <?php foreach ($alatTeratas as $urutan => $alat): ?>
+
                             <?php
+
                             $unit = (int) $alat['jumlah_unit'];
-                            $jumlahBooking = (int) $alat['jumlah_pesanan'];
+
+                            $jumlahBooking =
+                                (int) $alat['jumlah_pesanan'];
 
                             $lebar = number_format(
                                 $unit / max(1, $maksAlat) * 100,
@@ -1035,119 +1530,242 @@ $skalaPesanan = max(1, $maksPesanan);
                                 '.',
                                 ''
                             );
+
                             ?>
+
                             <li class="st-rank-item">
+
                                 <div class="st-row-title">
+
                                     <span>
                                         <?= $urutan + 1 ?>.
                                         <?= stEscape($alat['nama_alat']) ?>
                                     </span>
-                                    <strong><?= stAngka($unit) ?> unit</strong>
+
+                                    <strong>
+                                        <?= stAngka($unit) ?> unit
+                                    </strong>
+
                                 </div>
 
-                                <div class="st-track" aria-hidden="true">
+                                <div
+                                    class="st-track"
+                                    aria-hidden="true"
+                                >
+
                                     <span
                                         class="st-fill st-rank-fill"
-                                        style="width: <?= $lebar ?>%"
+                                        style="width:<?= $lebar ?>%"
                                     ></span>
+
                                 </div>
 
                                 <p class="st-rank-small">
-                                    Dari <?= stAngka($jumlahBooking) ?> pesanan.
-                                    Unit yang sama dihitung kembali jika disewa
-                                    pada pesanan berbeda.
+
+                                    Dari
+                                    <?= stAngka($jumlahBooking) ?>
+                                    pesanan.
+
+                                    Unit yang sama dihitung kembali
+                                    jika disewa pada pesanan berbeda.
+
                                 </p>
+
                             </li>
+
                         <?php endforeach; ?>
+
                     </ol>
+
                 <?php endif; ?>
+
             </section>
+
         </div>
 
-        <section class="st-panel" aria-labelledby="judul-rekap">
+        <!-- REKAP KEUANGAN -->
+
+        <section
+            class="st-panel"
+            aria-labelledby="judul-rekap"
+        >
+
             <div class="st-panel-head">
-                <h2 id="judul-rekap">Rekap pembayaran</h2>
+
+                <h2 id="judul-rekap">
+                    Rekap pembayaran
+                </h2>
+
                 <p class="st-note">
-                    Pembayaran dan refund dikelompokkan per
+
+                    Pembayaran masuk dan refund berhasil
+                    dikelompokkan per
                     <?= stEscape($namaKelompok) ?>
-                    sesuai waktu masing-masing transaksi.
+                    sesuai tanggal pembayaran dan
+                    penyelesaian refund.
+
+                    Refund menunggu tidak dikurangkan.
+
                 </p>
+
             </div>
 
             <div class="st-table-scroll">
+
                 <table class="st-table">
+
                     <thead>
+
                         <tr>
-                            <th scope="col"><?= $perBulan ? 'Bulan' : 'Tanggal' ?></th>
-                            <th scope="col" class="angka">Pembayaran masuk</th>
-                            <th scope="col" class="angka">Refund</th>
-                            <th scope="col" class="angka">Penerimaan bersih</th>
+
+                            <th scope="col">
+                                <?= $perBulan
+                                    ? 'Bulan'
+                                    : 'Tanggal' ?>
+                            </th>
+
+                            <th scope="col" class="angka">
+                                Pembayaran masuk
+                            </th>
+
+                            <th scope="col" class="angka">
+                                Refund berhasil
+                            </th>
+
+                            <th scope="col" class="angka">
+                                Penerimaan bersih
+                            </th>
+
                         </tr>
+
                     </thead>
 
                     <tbody>
+
                         <?php foreach ($rekap as $baris): ?>
+
                             <?php
-                            $bersih = $baris['pembayaran'] - $baris['refund'];
+
+                            $bersih =
+                                $baris['pembayaran']
+                                - $baris['refund'];
+
                             ?>
+
                             <tr>
-                                <td><?= stEscape($baris['label']) ?></td>
+
+                                <td>
+                                    <?= stEscape($baris['label']) ?>
+                                </td>
+
                                 <td class="angka">
                                     <?= stRupiah($baris['pembayaran']) ?>
                                 </td>
+
                                 <td class="angka">
                                     <?= stRupiah($baris['refund']) ?>
                                 </td>
-                                <td class="angka <?= $bersih < 0 ? 'st-negatif' : '' ?>">
+
+                                <td class="angka <?= $bersih < 0
+                                    ? 'st-negatif'
+                                    : '' ?>">
+
                                     <?= stRupiah($bersih) ?>
+
                                 </td>
+
                             </tr>
+
                         <?php endforeach; ?>
+
                     </tbody>
 
                     <tfoot>
+
                         <tr>
+
                             <td>Total periode</td>
-                            <td class="angka"><?= stRupiah($totalPembayaran) ?></td>
-                            <td class="angka"><?= stRupiah($totalRefund) ?></td>
-                            <td class="angka <?= $penerimaanBersih < 0 ? 'st-negatif' : '' ?>">
-                                <?= stRupiah($penerimaanBersih) ?>
+
+                            <td class="angka">
+                                <?= stRupiah($totalPembayaran) ?>
                             </td>
+
+                            <td class="angka">
+                                <?= stRupiah($totalRefund) ?>
+                            </td>
+
+                            <td class="angka <?= $penerimaanBersih < 0
+                                ? 'st-negatif'
+                                : '' ?>">
+
+                                <?= stRupiah($penerimaanBersih) ?>
+
+                            </td>
+
                         </tr>
+
                     </tfoot>
+
                 </table>
+
             </div>
 
             <p class="st-table-footnote">
-                <?php if ($totalPembayaran === 0 && $totalRefund === 0): ?>
-                    Tidak ada pembayaran atau refund dalam periode ini.
+
+                <?php if (
+                    $totalPembayaran === 0
+                    && $totalRefund === 0
+                ): ?>
+
+                    Tidak ada pembayaran atau refund
+                    dalam periode ini.
+
                 <?php endif; ?>
 
-                Penerimaan bersih bukan laba dan tidak mencakup denda
-                atau penggantian alat. Refund pada periode ini dapat berasal
+                Penerimaan bersih bukan laba dan
+                tidak mencakup denda atau penggantian alat.
+
+                Refund pada periode ini dapat berasal
                 dari pembayaran periode sebelumnya.
 
                 <?php if ($perBulan): ?>
-                    Bulan pertama dan terakhir hanya mencakup tanggal
-                    yang masuk dalam filter.
+
+                    Bulan pertama dan terakhir hanya
+                    mencakup tanggal yang masuk dalam filter.
+
                 <?php endif; ?>
+
             </p>
+
         </section>
 
     <?php endif; ?>
+
 </main>
 
 <?php require $root . '/includes/admin/footer.php'; ?>
 
 <script>
+
 (() => {
-    const awal = document.getElementById('tanggal-awal');
-    const akhir = document.getElementById('tanggal-akhir');
+
+    const awal = document.getElementById(
+        'tanggal-awal'
+    );
+
+    const akhir = document.getElementById(
+        'tanggal-akhir'
+    );
 
     awal.addEventListener('change', () => {
+
         akhir.min = awal.value || '1000-01-01';
+
     });
+
 })();
+
 </script>
+
 </body>
 </html>
