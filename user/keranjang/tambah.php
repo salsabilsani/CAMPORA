@@ -1,61 +1,141 @@
 <?php
 declare(strict_types=1);
 
-require_once dirname(__DIR__, 2) . '/includes/akses.php';
-require_once dirname(__DIR__, 2) . '/includes/user/keranjang.php';
+$root = dirname(__DIR__, 2);
 
-// Hanya akun User yang boleh menambah keranjang.
+require_once $root . '/includes/akses.php';
+require_once $root . '/includes/user/keranjang.php';
+
+// ==================================================
+// VALIDASI ROLE
+// ==================================================
+
 $user = wajibRole($koneksi, ['user']);
 
 $idPengguna = (int) $user['id_pengguna'];
 
-// Hanya menerima metode POST.
+$base = defined('CAMPORA_BASE_URL')
+    ? rtrim(CAMPORA_BASE_URL, '/')
+    : '/campora';
+
+// ==================================================
+// TENTUKAN HALAMAN ASAL
+// ==================================================
+
+$asal = $_POST['asal'] ?? 'beranda';
+
+$redirect = match ($asal) {
+
+    'katalog' => $base . '/katalog/index.php',
+
+    'beranda' => $base . '/index.php#katalog',
+
+    default => $base . '/index.php#katalog'
+
+};
+
+// ==================================================
+// FUNGSI REDIRECT DAN NOTIFIKASI
+// ==================================================
+
+function kembaliKeranjang(
+    string $redirect,
+    string $tipe,
+    string $pesan
+): void {
+
+    $_SESSION['flash_keranjang'] = [
+        'tipe' => $tipe,
+        'pesan' => $pesan
+    ];
+
+    header('Location: ' . $redirect, true, 303);
+    exit;
+}
+
+// ==================================================
+// VALIDASI METHOD
+// ==================================================
+
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-    http_response_code(405);
-    header('Allow: POST');
-    exit('Metode permintaan tidak diizinkan.');
+
+    header(
+        'Location: ' . $base . '/katalog/index.php',
+        true,
+        303
+    );
+
+    exit;
 }
 
-// Validasi token keamanan.
+// ==================================================
+// VALIDASI TOKEN KEAMANAN
+// ==================================================
+
 if (!keranjangTokenValid($_POST['token'] ?? null)) {
-    http_response_code(403);
-    exit('Token keamanan tidak valid. Silakan muat ulang halaman.');
+
+    kembaliKeranjang(
+        $redirect,
+        'error',
+        'Token keamanan tidak valid. Silakan muat ulang halaman.'
+    );
 }
 
-// Mengambil data dari form katalog.
+// ==================================================
+// AMBIL DATA PRODUK
+// ==================================================
+
 $jenis = $_POST['jenis'] ?? '';
 
 $idItem = filter_var(
-    $_POST['id_item'] ?? '',
+    $_POST['id_item'] ?? null,
     FILTER_VALIDATE_INT,
-    ['options' => ['min_range' => 1]]
+    [
+        'options' => [
+            'min_range' => 1
+        ]
+    ]
 );
 
 $jumlah = filter_var(
     $_POST['jumlah'] ?? 1,
     FILTER_VALIDATE_INT,
-    ['options' => [
-        'min_range' => 1,
-        'max_range' => 999
-    ]]
+    [
+        'options' => [
+            'min_range' => 1,
+            'max_range' => 999
+        ]
+    ]
 );
 
-// Validasi jenis, ID, dan jumlah barang.
-if (
-    !in_array($jenis, ['alat', 'paket'], true)
-    || $idItem === false
-    || $jumlah === false
-) {
-    $_SESSION['flash_keranjang'] = [
-        'tipe' => 'error',
-        'pesan' => 'Data perlengkapan tidak valid.'
-    ];
+// ==================================================
+// VALIDASI DATA PRODUK
+// ==================================================
 
-    header('Location: ../../index.php#katalog', true, 303);
-    exit;
+if (!in_array($jenis, ['alat', 'paket'], true)) {
+
+    kembaliKeranjang(
+        $redirect,
+        'error',
+        'Jenis perlengkapan tidak valid.'
+    );
 }
 
+if ($idItem === false || $jumlah === false) {
+
+    kembaliKeranjang(
+        $redirect,
+        'error',
+        'Data perlengkapan atau jumlah tidak valid.'
+    );
+}
+
+// ==================================================
+// PROSES TAMBAH KE KERANJANG
+// ==================================================
+
 try {
+
     keranjangTambah(
         $koneksi,
         $idPengguna,
@@ -64,28 +144,29 @@ try {
         $jumlah
     );
 
-    $_SESSION['flash_keranjang'] = [
-        'tipe' => 'success',
-        'pesan' => 'Perlengkapan berhasil ditambahkan ke keranjang.'
-    ];
+    kembaliKeranjang(
+        $redirect,
+        'success',
+        'Perlengkapan berhasil ditambahkan ke keranjang.'
+    );
 
-} catch (InvalidArgumentException | DomainException $e) {
+} catch (DomainException $e) {
 
-    $_SESSION['flash_keranjang'] = [
-        'tipe' => 'error',
-        'pesan' => $e->getMessage()
-    ];
+    kembaliKeranjang(
+        $redirect,
+        'error',
+        $e->getMessage()
+    );
 
 } catch (Throwable $e) {
 
-    error_log($e->getMessage());
+    error_log(
+        'CAMPORA tambah keranjang: ' . $e->getMessage()
+    );
 
-    $_SESSION['flash_keranjang'] = [
-        'tipe' => 'error',
-        'pesan' => 'Gagal menambahkan barang. Silakan coba kembali.'
-    ];
+    kembaliKeranjang(
+        $redirect,
+        'error',
+        'Perlengkapan gagal ditambahkan. Silakan coba kembali.'
+    );
 }
-
-// Kembali ke katalog setelah proses selesai.
-header('Location: ../../index.php#katalog', true, 303);
-exit;
