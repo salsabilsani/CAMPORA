@@ -35,7 +35,7 @@ $idReservasi = filter_var(
     ['options' => ['min_range' => 1]]
 );
 
-if ($idReservasi === false) {
+if ($idReservasi === false || $idReservasi === null) {
     header('Location: index.php', true, 303);
     exit;
 }
@@ -79,6 +79,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                        FROM reservasi
                        WHERE reservasi.id_reservasi = pembayaran.id_reservasi
                          AND reservasi.id_pengguna = ?
+                         AND reservasi.status_reservasi = 'menunggu_persetujuan'
                    )"
             );
 
@@ -96,14 +97,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $koneksi->commit();
 
-            // Redirect agar form tidak terkirim ulang.
-            header(
-                'Location: qris.php?id=' . $idReservasi . '&lunas=1',
-                true,
-                303
-            );
+            // Redirect hanya jika pembayaran benar-benar berubah.
+            if ($jumlahDiubah === 1) {
+                header(
+                    'Location: qris.php?id=' . $idReservasi . '&lunas=1',
+                    true,
+                    303
+                );
+                exit;
+            }
 
-            exit;
+            $error = 'Tidak ada pembayaran menunggu yang dapat dikonfirmasi.';
         } catch (Throwable $exception) {
             $koneksi->rollback();
 
@@ -163,6 +167,9 @@ $kodeBooking = (string) $reservasi['kode_booking'];
 $referensiQris = (string) $reservasi['referensi_qris'];
 
 $berhasil = $statusPembayaran === 'berhasil';
+$bolehBayar = !$berhasil
+    && $statusPembayaran === 'menunggu'
+    && $reservasi['status_reservasi'] === 'menunggu_persetujuan';
 
 $sudahDikonfirmasi = isset($_GET['lunas'])
     && $_GET['lunas'] === '1'
@@ -492,12 +499,15 @@ function qrisCell(int $x, int $y): bool
     <?php elseif ($berhasil): ?>
         <div class="notice success">
             Pembayaran untuk reservasi ini sudah berhasil.
-            Reservasi tetap menunggu persetujuan admin.
+            Lihat status reservasi terkini pada ringkasan di bawah.
+        </div>
+    <?php elseif ($bolehBayar): ?>
+        <div class="notice">
+            Silakan konfirmasi pembayaran QRIS simulasi di bawah.
         </div>
     <?php else: ?>
-        <div class="notice">
-            Silakan lakukan pembayaran melalui QRIS di bawah,
-            lalu tekan tombol konfirmasi pembayaran.
+        <div class="notice error">
+            Reservasi ini tidak dapat dibayar lagi.
         </div>
     <?php endif; ?>
 
@@ -573,7 +583,7 @@ function qrisCell(int $x, int $y): bool
             </div>
         </div>
 
-        <?php if (!$berhasil): ?>
+        <?php if ($bolehBayar): ?>
             <form method="post" class="actions">
                 <input
                     type="hidden"

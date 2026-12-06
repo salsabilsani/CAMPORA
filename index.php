@@ -2,9 +2,13 @@
 $items = [];
 $articles = [];
 $error = '';
+$stokAlat = [];
+$stokPaket = [];
+$stokTersedia = false;
 
 try {
     require_once __DIR__ . '/includes/init.php';
+    require_once __DIR__ . '/includes/user/keranjang.php';
 
     $catalogQuery = $koneksi->query("
         SELECT
@@ -37,6 +41,72 @@ try {
 
     while ($row = $catalogQuery->fetch_assoc()) {
         $items[] = $row;
+    }
+
+    // Stok untuk tanggal hari ini, mengikuti pemeriksaan checkout.
+    // Reservasi aktif yang belum memiliki alokasi juga diperhitungkan.
+    try {
+        $tanggalStok = date('Y-m-d');
+        $stmt = $koneksi->prepare("SELECT ua.id_alat, COUNT(*) AS stok
+            FROM unit_alat ua
+            WHERE ua.status_fisik = 'layak'
+              AND ua.dinonaktifkan_pada IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM alokasi_unit au
+                  JOIN reservasi r ON r.id_reservasi = au.id_reservasi
+                  WHERE au.id_unit = ua.id_unit AND au.dilepas_pada IS NULL
+                    AND r.status_reservasi IN ('menunggu_persetujuan','confirmed','diambil','pengembalian')
+                    AND r.tanggal_mulai <= ? AND r.tanggal_akhir >= ?
+              )
+            GROUP BY ua.id_alat");
+        $stmt->bind_param('ss', $tanggalStok, $tanggalStok);
+        $stmt->execute();
+        foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
+            $stokAlat[(int) $row['id_alat']] = (int) $row['stok'];
+        }
+        $stmt->close();
+
+        $stmt = $koneksi->prepare("SELECT kebutuhan.id_alat,
+            SUM(GREATEST(kebutuhan.jumlah - COALESCE(x.jumlah, 0), 0)) AS kurang
+            FROM (
+                SELECT dr.id_detail, dr.id_reservasi, dr.id_alat, dr.jumlah
+                FROM detail_reservasi dr WHERE dr.id_alat IS NOT NULL
+                UNION ALL
+                SELECT dr.id_detail, dr.id_reservasi, dp.id_alat,
+                    dr.jumlah * dp.jumlah AS jumlah
+                FROM detail_reservasi dr
+                JOIN detail_paket dp ON dp.id_paket = dr.id_paket
+            ) kebutuhan
+            JOIN reservasi r ON r.id_reservasi = kebutuhan.id_reservasi
+            LEFT JOIN (
+                SELECT au.id_detail, ua.id_alat, COUNT(*) AS jumlah
+                FROM alokasi_unit au JOIN unit_alat ua ON ua.id_unit = au.id_unit
+                WHERE au.dilepas_pada IS NULL
+                GROUP BY au.id_detail, ua.id_alat
+            ) x ON x.id_detail = kebutuhan.id_detail AND x.id_alat = kebutuhan.id_alat
+            WHERE r.status_reservasi IN ('menunggu_persetujuan','confirmed','diambil','pengembalian')
+              AND r.tanggal_mulai <= ? AND r.tanggal_akhir >= ?
+            GROUP BY kebutuhan.id_alat");
+        $stmt->bind_param('ss', $tanggalStok, $tanggalStok);
+        $stmt->execute();
+        foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
+            $id = (int) $row['id_alat'];
+            $stokAlat[$id] = max(0, ($stokAlat[$id] ?? 0) - (int) $row['kurang']);
+        }
+        $stmt->close();
+
+        // Stok paket adalah kapasitas terendah dari seluruh komponennya.
+        $komposisi = $koneksi->query('SELECT id_paket, id_alat, jumlah FROM detail_paket');
+        while ($row = $komposisi->fetch_assoc()) {
+            $idPaket = (int) $row['id_paket'];
+            $jumlah = (int) $row['jumlah'];
+            $kapasitas = $jumlah > 0 ? intdiv($stokAlat[(int) $row['id_alat']] ?? 0, $jumlah) : 0;
+            $stokPaket[$idPaket] = isset($stokPaket[$idPaket])
+                ? min($stokPaket[$idPaket], $kapasitas) : $kapasitas;
+        }
+        $stokTersedia = true;
+    } catch (mysqli_sql_exception $e) {
+        error_log($e->getMessage());
     }
 
     $articleQuery = $koneksi->query("
@@ -85,6 +155,8 @@ function camporaGearIcon(array $item): string
 }
 
 $user = $_SESSION['pengguna'] ?? null;
+$flashKeranjang = $_SESSION['flash_keranjang'] ?? null;
+unset($_SESSION['flash_keranjang']);
 $today = date('Y-m-d');
 $contact = defined('CAMPORA_KONTAK') ? CAMPORA_KONTAK : '';
 ?>
@@ -328,6 +400,17 @@ filter:brightness(1.05);}
 transform:translateY(2px);}
 }
 
+.flash-keranjang{padding:14px 20px;margin-bottom:20px;border-radius:16px;font-weight:600;}
+.flash-success{background:#e2f2e6;color:#23633b;}
+.flash-error{background:#ffe1e5;color:#9c2848;}
+.stock-label{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;margin-top:9px;border-radius:999px;font-size:12px;font-weight:700;background:#e2f2e6;color:#23633b;}
+.stock-label.empty{background:#ffe1e5;color:#9c2848;}
+.stock-label.unknown{background:#eee4dc;color:#655b60;}
+.stock-caption{font-size:13px;color:var(--muted);margin:-8px 0 18px;}
+.cart-form{max-width:100%;}
+.cart-form .choose{gap:7px;}
+.cart-form svg{flex-shrink:0;}
+@media(max-width:650px){.cart-form{width:100%;}}
     </style>
 </head>
 
@@ -373,19 +456,15 @@ transform:translateY(2px);}
             <p class="notice" role="status"><?= camporaText($error) ?></p>
         <?php endif; ?>
 
+        <?php if (is_array($flashKeranjang)): ?>
+            <div class="flash-keranjang <?= ($flashKeranjang['tipe'] ?? '') === 'success' ? 'flash-success' : 'flash-error' ?>" role="status">
+                <?= camporaText($flashKeranjang['pesan'] ?? '') ?>
+            </div>
+        <?php endif; ?>
+
+        <p class="stock-caption">Stok untuk hari ini. Stok alat satuan dan paket berbagi inventaris; ketersediaan untuk tanggal sewa pilihanmu diperiksa saat checkout.</p>
         <div class="catalog-grid">
             <?php foreach ($items as $item): ?>
-                <?php
-                $idItem = (int) $item['id_item'];
-                $tujuanReservasi = 'user/reservasi/buat.php'
-                    . '?jenis=' . urlencode($item['jenis_reservasi'])
-                    . '&id=' . $idItem;
-
-                if ($user === null) {
-                    $tujuanReservasi = 'auth/login.php?redirect='
-                        . urlencode('../' . $tujuanReservasi);
-                }
-                ?>
                 <article class="card" data-kind="<?= camporaText($item['jenis']) ?>">
                     <div class="gear-art" aria-hidden="true">
                         <span><?= camporaGearIcon($item) ?></span>
@@ -395,6 +474,18 @@ transform:translateY(2px);}
                         <small><?= camporaText($item['kategori']) ?></small>
                         <h3><?= camporaText($item['nama']) ?></h3>
                         <p><?= camporaText($item['deskripsi']) ?></p>
+                        <?php
+                        $idStok = (int) $item['id_item'];
+                        $stok = $item['jenis_reservasi'] === 'paket'
+                            ? ($stokPaket[$idStok] ?? 0) : ($stokAlat[$idStok] ?? 0);
+                        ?>
+                        <?php if (!$stokTersedia): ?>
+                            <span class="stock-label unknown">Stok belum dapat ditampilkan</span>
+                        <?php elseif ($stok > 0): ?>
+                            <span class="stock-label">Stok hari ini: <?= $stok ?> <?= $item['jenis_reservasi'] === 'paket' ? 'paket' : 'unit' ?></span>
+                        <?php else: ?>
+                            <span class="stock-label empty">Stok hari ini habis</span>
+                        <?php endif; ?>
                     </div>
 
                     <div class="card-bottom">
@@ -402,11 +493,27 @@ transform:translateY(2px);}
                             Rp<?= number_format((float) $item['tarif'], 0, ',', '.') ?>
                             <small>/ hari</small>
                         </b>
-                        <a class="pill pink choose"
-                           href="<?= camporaText($tujuanReservasi) ?>"
-                           aria-label="Reservasi <?= camporaText($item['nama']) ?>">
-                            <?= $item['jenis'] === 'Paket' ? 'Pilih paket' : 'Pilih alat' ?>
-                        </a>
+                        <?php if (($user['role'] ?? '') === 'user'): ?>
+                            <form class="cart-form" action="user/keranjang/tambah.php" method="POST">
+                                <input type="hidden" name="token" value="<?= camporaText(keranjangToken()) ?>">
+                                <input type="hidden" name="jenis" value="<?= camporaText($item['jenis_reservasi']) ?>">
+                                <input type="hidden" name="id_item" value="<?= (int) $item['id_item'] ?>">
+                                <input type="hidden" name="jumlah" value="1">
+                                <button type="submit" class="pill pink choose"
+                                        aria-label="Tambahkan <?= camporaText($item['nama']) ?> ke keranjang">
+                                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <circle cx="9" cy="21" r="1"/>
+                                        <circle cx="20" cy="21" r="1"/>
+                                        <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/>
+                                    </svg>
+                                    Tambah ke Keranjang
+                                </button>
+                            </form>
+                        <?php elseif ($user === null): ?>
+                            <a class="pill pink choose" href="auth/login.php">Masuk untuk Menyewa</a>
+                        <?php else: ?>
+                            <small style="color:var(--muted)">Khusus akun penyewa</small>
+                        <?php endif; ?>
                     </div>
                 </article>
             <?php endforeach; ?>
@@ -468,7 +575,7 @@ transform:translateY(2px);}
             <article class="step">
                 <span class="step-number">1</span>
                 <h3>Pilih perlengkapan</h3>
-                <p>Tentukan alat atau paket, jumlah unit, dan tanggal sewa.</p>
+                <p>Masukkan alat atau paket ke keranjang, lalu tentukan jumlah unit dan tanggal sewa saat checkout.</p>
             </article>
 
             <article class="step">
