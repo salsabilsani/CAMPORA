@@ -14,13 +14,54 @@ function tujuanSetelahLogin(string $role): string
             return '../staff/dashboard.php';
 
         default:
-            return '../index.php';
+            return '../user/dashboard.php';
     }
+}
+
+function redirectUserAman($redirect): ?string
+{
+    if (!is_string($redirect) || $redirect === '') {
+        return null;
+    }
+
+    // Tolak karakter yang berpotensi memanipulasi header atau path.
+    if (
+        preg_match('/[\r\n\\\\]/', $redirect) ||
+        str_starts_with($redirect, '/') ||
+        str_contains($redirect, '//')
+    ) {
+        return null;
+    }
+
+    $bagian = parse_url($redirect);
+
+    if (
+        $bagian === false ||
+        isset($bagian['scheme']) ||
+        isset($bagian['host']) ||
+        empty($bagian['path'])
+    ) {
+        return null;
+    }
+
+    $path = rawurldecode($bagian['path']);
+
+    // Redirect hanya boleh ke halaman dalam folder user/.
+    if (
+        !str_starts_with($path, 'user/') ||
+        preg_match('#(^|/)\.\.(/|$)#', $path)
+    ) {
+        return null;
+    }
+
+    return $redirect;
 }
 
 function wajibRole(mysqli $koneksi, array $roleDiizinkan): array
 {
-    $idPengguna = (int) ($_SESSION['pengguna']['id_pengguna'] ?? 0);
+    $idPengguna = (int) (
+        $_SESSION['pengguna']['id_pengguna'] ?? 0
+    );
 
     if ($idPengguna === 0) {
         header('Location: ../auth/login.php');
@@ -40,7 +81,11 @@ function wajibRole(mysqli $koneksi, array $roleDiizinkan): array
     $stmt->close();
 
     if (!$pengguna) {
-        unset($_SESSION['pengguna'], $_SESSION['auth_token']);
+        unset(
+            $_SESSION['pengguna'],
+            $_SESSION['auth_token']
+        );
+
         session_regenerate_id(true);
 
         header('Location: ../auth/login.php');
@@ -63,7 +108,9 @@ function wajibRole(mysqli $koneksi, array $roleDiizinkan): array
             <main>
                 <h1>Akses dibatasi</h1>
                 <p>Akunmu tidak memiliki akses ke halaman ini.</p>
-                <a href="../index.php">Kembali ke beranda CAMPORA</a>
+                <a href="../index.php">
+                    Kembali ke beranda CAMPORA
+                </a>
             </main>
         </body>
         </html>
