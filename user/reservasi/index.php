@@ -104,7 +104,12 @@ $stmt = $koneksi->prepare(
         rf.status_refund,
         rf.nominal AS nominal_refund,
         rf.catatan_administrasi AS catatan_refund,
-        rf.sumber_refund
+        rf.sumber_refund,
+        rf.id_refund,
+        CASE WHEN rf.bukti_refund IS NOT NULL
+            AND CHAR_LENGTH(rf.bukti_refund) > 0 THEN 1 ELSE 0 END AS ada_bukti_refund,
+        rf.diselesaikan_pada,
+        rf.catatan_konfirmasi
 
      FROM reservasi r
 
@@ -1214,8 +1219,8 @@ require_once dirname(__DIR__, 2) . '/includes/user/header.php';
 
                                         <?php if ($statusRefund === 'berhasil'): ?>
 
-                                            Refund telah ditandai berhasil
-                                            oleh admin.
+                                            Refund simulasi telah dikonfirmasi
+                                            berhasil oleh admin.
 
                                         <?php elseif ($statusRefund === 'diproses'): ?>
 
@@ -1251,6 +1256,43 @@ require_once dirname(__DIR__, 2) . '/includes/user/header.php';
                                         <?php endif; ?>
 
                                     </p>
+
+                                    <?php if ($statusRefund === 'berhasil'): ?>
+                                        <?php
+                                        $waktuRefund = !empty($item['diselesaikan_pada'])
+                                            ? strtotime((string) $item['diselesaikan_pada'])
+                                            : false;
+                                        $catatanKonfirmasi = trim(
+                                            (string) ($item['catatan_konfirmasi'] ?? '')
+                                        );
+                                        ?>
+
+                                        <?php if ($waktuRefund !== false): ?>
+                                            <div class="refund-row">
+                                                <span>Refund selesai pada</span>
+                                                <strong><?= reservasiEscape(date('d/m/Y H:i', $waktuRefund)) ?> WIB</strong>
+                                            </div>
+                                        <?php endif; ?>
+
+                                        <?php if ($catatanKonfirmasi !== ''): ?>
+                                            <p class="refund-note">
+                                                <strong>Catatan konfirmasi:</strong><br>
+                                                <?= nl2br(reservasiEscape($catatanKonfirmasi)) ?>
+                                            </p>
+                                        <?php endif; ?>
+
+                                        <?php if ((int) ($item['ada_bukti_refund'] ?? 0) === 1
+                                            && (int) ($item['id_refund'] ?? 0) > 0): ?>
+                                            <a class="payment-action"
+                                               href="../../akun/bukti_refund.php?id=<?= (int) $item['id_refund'] ?>"
+                                               target="_blank" rel="noopener noreferrer">
+                                                Lihat Bukti Refund ↗
+                                            </a>
+                                            <p class="refund-note">Bukti pengembalian dana simulasi. Dibuka di tab baru.</p>
+                                        <?php else: ?>
+                                            <p class="refund-note">Bukti refund belum tersedia. Silakan hubungi admin CAMPORA.</p>
+                                        <?php endif; ?>
+                                    <?php endif; ?>
 
                                 </section>
 

@@ -4,6 +4,11 @@ declare(strict_types=1);
 require_once __DIR__ . '/_fungsi.php';
 
 $token = $_SESSION['csrf_pembatalan'];
+$tabAwal = $_SESSION['tab_refund_admin'] ?? 'menunggu';
+unset($_SESSION['tab_refund_admin']);
+if (!in_array($tabAwal, ['menunggu', 'refund_pending', 'refund'], true)) {
+    $tabAwal = 'menunggu';
+}
 
 $pesanBerhasil = $_SESSION['pembatalan_berhasil'] ?? '';
 $pesanError = $_SESSION['pembatalan_error'] ?? '';
@@ -123,6 +128,11 @@ $sqlRefund = "
         f.sumber_refund,
         f.diproses_pada,
         f.catatan_administrasi,
+        f.status_refund,
+        f.bukti_refund,
+        f.diselesaikan_pada,
+        f.catatan_konfirmasi,
+        konfirmasi.nama AS nama_konfirmasi,
         p.nominal AS nominal_pembayaran,
         r.kode_booking,
         r.nama_kontak,
@@ -134,6 +144,8 @@ $sqlRefund = "
         ON r.id_reservasi = p.id_reservasi
     INNER JOIN pengguna AS petugas
         ON petugas.id_pengguna = f.diproses_oleh
+    LEFT JOIN pengguna AS konfirmasi
+        ON konfirmasi.id_pengguna = f.dikonfirmasi_oleh
     ORDER BY f.diproses_pada DESC, f.id_refund DESC
 ";
 
@@ -143,6 +155,10 @@ $totalRefund = 0;
 foreach ($daftarRefund as $refund) {
     $totalRefund += (int) $refund['nominal_refund'];
 }
+
+$refundPending = array_values(array_filter($daftarRefund, static fn($r) => $r['status_refund'] === 'diproses'));
+$refundFinal = array_values(array_filter($daftarRefund, static fn($r) => $r['status_refund'] !== 'diproses'));
+$totalRefundBerhasil = array_sum(array_map(static fn($r) => $r['status_refund'] === 'berhasil' ? (int) $r['nominal_refund'] : 0, $refundFinal));
 
 $labelSumber = [
     'penolakan_admin' => 'Penolakan admin',
@@ -499,6 +515,12 @@ $kelompok = [
                 width: 100%;
             }
         }
+        .refund-form { display: grid; gap: 10px; margin-top: 20px; padding: 18px; border: 1px solid #ead9cf; border-radius: 14px; background: #fffaf5; }
+        .refund-form .cancel-label { margin: 6px 0 0; }
+        .refund-form .cancel-button { justify-self: start; text-decoration: none; }
+        .refund-form .cancel-button.accept { background: #ff7ba5; color: #172636; border-color: #ff7ba5; }
+        .refund-check { display: flex; gap: 10px; align-items: flex-start; line-height: 1.5; }
+        .refund-check input { accent-color: #732553; width: 18px; height: 18px; flex-shrink: 0; }
     </style>
 </head>
 
@@ -517,6 +539,7 @@ $kelompok = [
                 <br>
                 Total refund tercatat:
                 <strong><?= pbRupiah($totalRefund) ?></strong>
+                · Refund berhasil: <strong><?= pbRupiah($totalRefundBerhasil) ?></strong>
             </p>
 
             <?php if ($pesanBerhasil !== ''): ?>
@@ -557,6 +580,12 @@ $kelompok = [
                     Riwayat pengajuan (<?= count($riwayat) ?>)
                 </button>
 
+                <button type="button" class="cancel-button" role="tab"
+                    id="tab-refund_pending" data-tab="refund_pending"
+                    aria-selected="false" aria-controls="panel-refund_pending" tabindex="-1">
+                    Menunggu refund (<?= count($refundPending) ?>)
+                </button>
+
                 <button
                     type="button"
                     class="cancel-button"
@@ -567,7 +596,7 @@ $kelompok = [
                     aria-controls="panel-refund"
                     tabindex="-1"
                 >
-                    Riwayat refund (<?= count($daftarRefund) ?>)
+                    Riwayat refund (<?= count($refundFinal) ?>)
                 </button>
             </div>
 
@@ -862,11 +891,12 @@ $kelompok = [
                     </div>
                 <?php endforeach; ?>
 
+                <?php foreach (['refund_pending' => $refundPending, 'refund' => $refundFinal] as $panelRefund => $dataRefund): ?>
                 <div
-                    id="panel-refund"
+                    id="panel-<?= pbEscape($panelRefund) ?>"
                     role="tabpanel"
-                    aria-labelledby="tab-refund"
-                    data-panel="refund"
+                    aria-labelledby="tab-<?= pbEscape($panelRefund) ?>"
+                    data-panel="<?= pbEscape($panelRefund) ?>"
                     hidden
                 >
                     <div class="cancel-table-wrap">
@@ -877,13 +907,13 @@ $kelompok = [
                                     <th>Penyewa</th>
                                     <th>Refund</th>
                                     <th>Sumber</th>
-                                    <th>Waktu refund</th>
+                                    <th>Status / waktu</th>
                                     <th>Aksi</th>
                                 </tr>
                             </thead>
 
                             <tbody>
-                            <?php foreach ($daftarRefund as $refund): ?>
+                            <?php foreach ($dataRefund as $refund): ?>
                                 <?php
                                 $detailId = 'refund-' . (int) $refund['id_refund'];
                                 ?>
@@ -908,7 +938,16 @@ $kelompok = [
                                             ?? $refund['sumber_refund']
                                         ) ?>
                                     </td>
-                                    <td><?= pbEscape(pbTanggal($refund['diproses_pada'])) ?></td>
+                                    <td>
+                                        <span class="cancel-badge <?= $refund['status_refund'] === 'berhasil' ? 'good' : ($refund['status_refund'] === 'ditolak' ? 'bad' : '') ?>">
+                                            <?= pbEscape(match ($refund['status_refund']) {
+                                                'berhasil' => 'Berhasil',
+                                                'ditolak' => 'Ditolak',
+                                                default => 'Menunggu refund',
+                                            }) ?>
+                                        </span>
+                                        <small class="cancel-muted"><?= pbEscape(pbTanggal($refund['diselesaikan_pada'] ?? $refund['diproses_pada'])) ?></small>
+                                    </td>
                                     <td>
                                         <button
                                             type="button"
@@ -917,7 +956,7 @@ $kelompok = [
                                             aria-expanded="false"
                                             aria-controls="<?= pbEscape($detailId) ?>"
                                         >
-                                            Detail
+                                            <?= $panelRefund === 'refund_pending' ? 'Proses Refund' : 'Detail' ?>
                                         </button>
                                     </td>
                                 </tr>
@@ -947,11 +986,35 @@ $kelompok = [
 
                                         <strong>Catatan refund</strong>
                                         <div class="cancel-note"><?= pbEscape($refund['catatan_administrasi'] ?: 'Tidak ada catatan tambahan.') ?></div>
+                                        <?php if ($refund['status_refund'] === 'diproses'): ?>
+                                            <form class="refund-form" action="proses_status_refund.php" method="post" enctype="multipart/form-data">
+                                                <input type="hidden" name="csrf_token" value="<?= pbEscape($token) ?>">
+                                                <input type="hidden" name="id_refund" value="<?= (int) $refund['id_refund'] ?>">
+                                                <label class="cancel-label" for="bukti-<?= (int) $refund['id_refund'] ?>">Bukti refund simulasi *</label>
+                                                <input class="cancel-input" type="file" name="bukti_refund" id="bukti-<?= (int) $refund['id_refund'] ?>" accept="image/jpeg,image/png" required>
+                                                <small class="cancel-muted">JPG, JPEG atau PNG, maksimal 2 MB. Gunakan bukti simulasi tanpa data rekening asli.</small>
+                                                <label class="cancel-label" for="catatan-<?= (int) $refund['id_refund'] ?>">Catatan konfirmasi (opsional)</label>
+                                                <textarea class="cancel-textarea" id="catatan-<?= (int) $refund['id_refund'] ?>" name="catatan" maxlength="1000" rows="3"></textarea>
+                                                <label class="refund-check"><input type="checkbox" name="konfirmasi" value="1" required> Saya menyatakan refund simulasi telah dilakukan sesuai nominal di atas.</label>
+                                                <button type="submit" class="cancel-button accept" disabled>Konfirmasi Refund Berhasil</button>
+                                            </form>
+                                        <?php else: ?>
+                                            <div class="refund-form">
+                                                <p><strong>Diselesaikan:</strong> <?= pbEscape(pbTanggal($refund['diselesaikan_pada'])) ?></p>
+                                                <p><strong>Dikonfirmasi oleh:</strong> <?= pbEscape($refund['nama_konfirmasi'] ?? '—') ?></p>
+                                                <p><strong>Catatan konfirmasi:</strong> <?= pbEscape($refund['catatan_konfirmasi'] ?: '—') ?></p>
+                                                <?php if ($refund['bukti_refund']): ?>
+                                                    <a class="cancel-button" target="_blank" rel="noopener" href="../../../akun/bukti_refund.php?id=<?= (int) $refund['id_refund'] ?>">Lihat bukti refund</a>
+                                                <?php else: ?>
+                                                    <small class="cancel-muted">Belum ada bukti refund tersimpan.</small>
+                                                <?php endif; ?>
+                                            </div>
+                                        <?php endif; ?>
                                     </td>
                                 </tr>
                             <?php endforeach; ?>
 
-                                <tr data-kosong <?= $daftarRefund !== [] ? 'hidden' : '' ?>>
+                                <tr data-kosong <?= $dataRefund !== [] ? 'hidden' : '' ?>>
                                     <td colspan="6" class="cancel-empty">
                                         Tidak ada refund yang sesuai.
                                     </td>
@@ -960,6 +1023,7 @@ $kelompok = [
                         </table>
                     </div>
                 </div>
+                <?php endforeach; ?>
             </section>
         </main>
 
@@ -1029,7 +1093,7 @@ $kelompok = [
             let filter = '';
 
             if (panel.dataset.panel === 'riwayat') filter = status.value;
-            if (panel.dataset.panel === 'refund') filter = sumber.value;
+            if (['refund_pending', 'refund'].includes(panel.dataset.panel)) filter = sumber.value;
 
             panel.querySelectorAll('[data-baris]').forEach(baris => {
                 const cocokKata = baris.dataset.cari
@@ -1067,7 +1131,7 @@ $kelompok = [
         });
 
         document.getElementById('bungkus-status').hidden = nama !== 'riwayat';
-        document.getElementById('bungkus-sumber').hidden = nama !== 'refund';
+        document.getElementById('bungkus-sumber').hidden = !['refund_pending', 'refund'].includes(nama);
 
         saring();
     }
@@ -1101,7 +1165,7 @@ $kelompok = [
             const terbuka = tombol.getAttribute('aria-expanded') === 'true';
 
             tombol.setAttribute('aria-expanded', terbuka ? 'false' : 'true');
-            tombol.textContent = terbuka ? 'Detail' : 'Tutup detail';
+            tombol.textContent = terbuka ? (tombol.closest('[data-panel]').dataset.panel === 'refund_pending' ? 'Proses Refund' : 'Detail') : 'Tutup detail';
             detail.hidden = terbuka;
         });
     });
@@ -1213,7 +1277,16 @@ modalConfirm.addEventListener('click', () => {
     form.requestSubmit(tombol);
 });
 
-    saring();
+    document.querySelectorAll('.refund-form form, form.refund-form').forEach(form => {
+        const file = form.querySelector('[name="bukti_refund"]');
+        const check = form.querySelector('[name="konfirmasi"]');
+        const submit = form.querySelector('[type="submit"]');
+        function update() { submit.disabled = !(file.files.length && check.checked); }
+        file.addEventListener('change', update);
+        check.addEventListener('change', update);
+        update();
+    });
+    bukaTab(<?= json_encode($tabAwal) ?>);
 })();
 </script>
 </body>
