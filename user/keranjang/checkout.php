@@ -205,7 +205,37 @@ if ($aksi === 'pesan') {
                 $unit = array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'id_unit');
                 $stmt->close();
                 if (count($unit) < $legacy + array_sum($rincian)) {
-                    throw new DomainException('Stok alat (ID ' . $idAlat . ') tidak mencukupi. Kurangi jumlah atau pilih tanggal lain.');
+
+                    // Mengambil nama alat berdasarkan ID.
+                    $stmtNama = $koneksi->prepare("
+                        SELECT nama_alat
+                        FROM alat
+                        WHERE id_alat = ?
+                        LIMIT 1
+                    ");
+
+                    $stmtNama->bind_param('i', $idAlat);
+                    $stmtNama->execute();
+
+                    $dataAlat = $stmtNama->get_result()->fetch_assoc();
+
+                    $stmtNama->close();
+
+                    $namaAlat = $dataAlat['nama_alat']
+                        ?? 'Perlengkapan camping';
+
+                    // Menghitung stok yang masih tersedia.
+                    $stokTersedia = max(0, count($unit) - $legacy);
+
+                    $jumlahDipesan = array_sum($rincian);
+
+                    throw new DomainException(
+                        'Stok ' . $namaAlat
+                        . ' tidak mencukupi pada tanggal penyewaan yang dipilih. '
+                        . 'Tersedia ' . $stokTersedia . ' unit, '
+                        . 'dibutuhkan ' . $jumlahDipesan . ' unit. '
+                        . 'Kurangi jumlah atau pilih tanggal lain.'
+                    );
                 }
                 $offset = $legacy;
                 foreach ($rincian as $idDetailCart => $jumlahUnit) {
@@ -320,7 +350,38 @@ foreach ($items as $item) $totalHarian += (float) $item['tarif_harian'] * (int) 
                 <div class="row"><span>Durasi sewa</span><strong id="durasi">—</strong></div>
                 <div class="row"><span>Metode</span><strong>QRIS simulasi</strong></div><hr>
                 <p>Total pembayaran</p><div id="total" class="total" aria-live="polite">—</div>
-                <p class="note" id="kembali"></p><p class="note">Stok akan diperiksa saat tombol pembayaran ditekan. Tidak ada pembayaran sungguhan.</p>
+               <p class="note" id="kembali"></p>
+
+                <p class="note">
+                    Stok akan diperiksa saat tombol pembayaran ditekan.
+                </p>
+
+                <div style="
+                    margin-top: 16px;
+                    padding: 14px;
+                    background: #ffffff12;
+                    border: 1px solid #ffffff30;
+                    border-radius: 13px;
+                    font-size: 13px;
+                    line-height: 1.7;
+                ">
+
+                    <strong style="color: #ffd0df;">
+                        Batas Pembayaran <?= CAMPORA_BATAS_BAYAR ?> Menit
+                    </strong>
+
+                    <p style="margin-top: 7px;">
+                        Selesaikan pembayaran sebelum batas waktu berakhir.
+                        Jika tidak, reservasi akan dibatalkan otomatis
+                        dan stok perlengkapan akan dilepas kembali.
+                    </p>
+
+                </div>
+
+                <p class="note">
+                    Pembayaran menggunakan QRIS simulasi.
+                    Tidak ada pembayaran sungguhan.
+                </p>
                 <button id="bayar" class="btn pay" type="submit">Lanjut Pembayaran QRIS →</button>
             </aside>
         </div>

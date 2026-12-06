@@ -13,7 +13,7 @@ date_default_timezone_set('Asia/Jakarta');
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 
 // ==================================================
-// HELPER
+// FUNGSI PENDUKUNG
 // ==================================================
 
 function reservasiEscape($nilai): string
@@ -27,7 +27,12 @@ function reservasiEscape($nilai): string
 
 function reservasiRupiah($nilai): string
 {
-    return 'Rp' . number_format((float) $nilai, 0, ',', '.');
+    return 'Rp' . number_format(
+        (float) $nilai,
+        0,
+        ',',
+        '.'
+    );
 }
 
 function reservasiTanggal($tanggal, bool $jam = false): string
@@ -48,8 +53,16 @@ function reservasiTanggal($tanggal, bool $jam = false): string
     ) . ($jam ? ' WIB' : '');
 }
 
+// ==================================================
+// STATUS RESERVASI
+// ==================================================
+
 function reservasiStatus(array $item): array
 {
+    if ($item['status_pembayaran'] === 'kedaluwarsa') {
+        return ['Pembayaran kedaluwarsa', 'danger'];
+    }
+
     if ($item['status_refund'] === 'berhasil') {
         return ['Refund berhasil', 'success'];
     }
@@ -88,20 +101,54 @@ function reservasiStatus(array $item): array
     }
 
     return match ($item['status_reservasi']) {
-        'menunggu_persetujuan' => ['Menunggu persetujuan', 'waiting'],
-        'confirmed' => ['Menunggu pengambilan', 'active'],
-        'diambil' => ['Sedang disewa', 'active'],
-        'pengembalian' => ['Proses pengembalian', 'active'],
-        'selesai' => ['Selesai', 'success'],
-        'ditolak_admin' => ['Ditolak admin', 'danger'],
-        'cancelled' => ['Dibatalkan', 'danger'],
-        default => ['Status tidak diketahui', 'waiting'],
+
+        'menunggu_persetujuan' => [
+            'Menunggu persetujuan', 'waiting'
+        ],
+
+        'confirmed' => [
+            'Menunggu pengambilan', 'active'
+        ],
+
+        'diambil' => [
+            'Sedang disewa', 'active'
+        ],
+
+        'pengembalian' => [
+            'Proses pengembalian', 'active'
+        ],
+
+        'selesai' => [
+            'Selesai', 'success'
+        ],
+
+        'ditolak_admin' => [
+            'Ditolak admin', 'danger'
+        ],
+
+        'cancelled' => [
+            'Dibatalkan', 'danger'
+        ],
+
+        default => [
+            'Status tidak diketahui', 'waiting'
+        ],
     };
 }
+
+// ==================================================
+// KATEGORI RESERVASI
+// ==================================================
 
 function kategoriReservasi(array $item): string
 {
     $status = $item['status_reservasi'];
+
+    // Pembayaran kedaluwarsa masuk riwayat.
+
+    if ($item['status_pembayaran'] === 'kedaluwarsa') {
+        return 'riwayat';
+    }
 
     if ($item['status_refund'] === 'diproses') {
         return 'refund_pending';
@@ -155,10 +202,7 @@ $daftarTab = [
 
 $filter = $_GET['status'] ?? 'semua';
 
-if (
-    !is_string($filter)
-    || !isset($daftarTab[$filter])
-) {
+if (!is_string($filter) || !isset($daftarTab[$filter])) {
     $filter = 'semua';
 }
 
@@ -252,7 +296,9 @@ try {
 
     $stmt->close();
 
-    // Mengambil seluruh detail item milik User.
+    // ==============================================
+    // DETAIL BARANG DAN PAKET
+    // ==============================================
 
     $stmtDetail = $koneksi->prepare("
         SELECT
@@ -291,7 +337,9 @@ try {
         ][] = $detail;
     }
 
-    // Menghitung jumlah tab dan menyaring reservasi.
+    // ==============================================
+    // MENGHITUNG TAB DAN MENYARING DATA
+    // ==============================================
 
     foreach ($semuaReservasi as $item) {
 
@@ -348,7 +396,7 @@ try {
 }
 
 // ==================================================
-// NOTIFIKASI PENGAJUAN PEMBATALAN
+// NOTIFIKASI PEMBATALAN
 // ==================================================
 
 $hasilPengajuan = $_GET['pengajuan'] ?? '';
@@ -356,6 +404,7 @@ $hasilPengajuan = $_GET['pengajuan'] ?? '';
 $pesanPengajuan = '';
 
 $pesanError = [
+
     'metode_tidak_valid' =>
         'Metode pengajuan tidak valid.',
 
@@ -394,9 +443,10 @@ if ($hasilPengajuan === 'berhasil') {
 
     $pesanPengajuan = $pesanError[$hasilPengajuan];
 }
+
 ?>
 
-<!doctype html>
+<!DOCTYPE html>
 <html lang="id">
 
 <head>
@@ -431,8 +481,11 @@ if ($hasilPengajuan === 'berhasil') {
             flex-direction: column;
             color: var(--ink);
             background: var(--paper);
-            font-family: "Plus Jakarta Sans",
-                         "Segoe UI", Arial, sans-serif;
+            font-family:
+                "Plus Jakarta Sans",
+                "Segoe UI",
+                Arial,
+                sans-serif;
             line-height: 1.5;
         }
 
@@ -458,7 +511,9 @@ if ($hasilPengajuan === 'berhasil') {
             outline-offset: 3px;
         }
 
-        /* HALAMAN */
+        /* ==========================================
+           HALAMAN
+        ========================================== */
 
         .page {
             flex: 1;
@@ -480,7 +535,9 @@ if ($hasilPengajuan === 'berhasil') {
             color: var(--muted);
         }
 
-        /* FILTER STATUS */
+        /* ==========================================
+           FILTER STATUS
+        ========================================== */
 
         .tabs {
             display: flex;
@@ -524,7 +581,9 @@ if ($hasilPengajuan === 'berhasil') {
             background: #ffffff25;
         }
 
-        /* PENCARIAN */
+        /* ==========================================
+           PENCARIAN
+        ========================================== */
 
         .search-form {
             display: flex;
@@ -550,7 +609,9 @@ if ($hasilPengajuan === 'berhasil') {
             color: var(--muted);
         }
 
-        /* TOMBOL */
+        /* ==========================================
+           TOMBOL
+        ========================================== */
 
         .btn {
             display: inline-flex;
@@ -588,7 +649,14 @@ if ($hasilPengajuan === 'berhasil') {
             filter: brightness(.97);
         }
 
-        /* NOTIFIKASI */
+        .btn:disabled {
+            opacity: .6;
+            cursor: not-allowed;
+        }
+
+        /* ==========================================
+           NOTIFIKASI
+        ========================================== */
 
         .notice {
             padding: 15px 18px;
@@ -607,7 +675,9 @@ if ($hasilPengajuan === 'berhasil') {
             color: #a1324d;
         }
 
-        /* DAFTAR RESERVASI */
+        /* ==========================================
+           DAFTAR RESERVASI
+        ========================================== */
 
         .booking-list {
             display: grid;
@@ -711,7 +781,9 @@ if ($hasilPengajuan === 'berhasil') {
             display: inline;
         }
 
-        /* STATUS */
+        /* ==========================================
+           STATUS
+        ========================================== */
 
         .status {
             display: inline-block;
@@ -741,7 +813,9 @@ if ($hasilPengajuan === 'berhasil') {
             color: #a82240;
         }
 
-        /* DETAIL RESERVASI */
+        /* ==========================================
+           DETAIL RESERVASI
+        ========================================== */
 
         .booking-content {
             padding: 23px;
@@ -811,7 +885,9 @@ if ($hasilPengajuan === 'berhasil') {
             font-weight: 800;
         }
 
-        /* PEMBAYARAN DAN REFUND */
+        /* ==========================================
+           PEMBAYARAN DAN REFUND
+        ========================================== */
 
         .payment-panel {
             margin-top: 20px;
@@ -877,7 +953,43 @@ if ($hasilPengajuan === 'berhasil') {
             overflow-wrap: anywhere;
         }
 
-        /* KERANJANG / RESERVASI KOSONG */
+        /* ==========================================
+           PEMBAYARAN KEDALUWARSA
+        ========================================== */
+
+        .expired-notice {
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+            margin: 16px 0;
+            padding: 16px;
+            border: 1px solid #f0c4ce;
+            border-radius: 13px;
+            background: #fce8eb;
+            color: #a1324d;
+        }
+
+        .expired-notice svg {
+            width: 22px;
+            height: 22px;
+            flex-shrink: 0;
+            margin-top: 2px;
+        }
+
+        .expired-notice strong {
+            display: block;
+            font-size: 14px;
+            margin-bottom: 7px;
+        }
+
+        .expired-notice p {
+            font-size: 13px;
+            line-height: 1.7;
+        }
+
+        /* ==========================================
+           RESERVASI KOSONG
+        ========================================== */
 
         .empty-state {
             padding: 45px 20px;
@@ -896,7 +1008,9 @@ if ($hasilPengajuan === 'berhasil') {
             color: var(--muted);
         }
 
-        /* MODAL PEMBATALAN */
+        /* ==========================================
+           MODAL PEMBATALAN
+        ========================================== */
 
         .cancel-modal {
             width: min(460px, calc(100% - 32px));
@@ -934,7 +1048,9 @@ if ($hasilPengajuan === 'berhasil') {
             margin-top: 22px;
         }
 
-        /* RESPONSIVE */
+        /* ==========================================
+           RESPONSIVE
+        ========================================== */
 
         @media (max-width: 650px) {
 
@@ -978,6 +1094,7 @@ if ($hasilPengajuan === 'berhasil') {
                 align-items: flex-start;
                 flex-wrap: wrap;
             }
+
         }
 
     </style>
@@ -990,7 +1107,7 @@ if ($hasilPengajuan === 'berhasil') {
 
 <main class="page">
 
-    <!-- JUDUL -->
+    <!-- JUDUL HALAMAN -->
 
     <header class="page-heading">
 
@@ -1002,14 +1119,16 @@ if ($hasilPengajuan === 'berhasil') {
 
     </header>
 
-    <!-- NOTIFIKASI -->
+    <!-- NOTIFIKASI PENGAJUAN -->
 
     <?php if ($pesanPengajuan !== ''): ?>
 
-        <div class="notice <?= $hasilPengajuan === 'berhasil'
-            ? 'success'
-            : 'danger' ?>"
-            role="status">
+        <div
+            class="notice <?= $hasilPengajuan === 'berhasil'
+                ? 'success'
+                : 'danger' ?>"
+            role="status"
+        >
 
             <?= reservasiEscape($pesanPengajuan) ?>
 
@@ -1093,7 +1212,9 @@ if ($hasilPengajuan === 'berhasil') {
             >
 
             <button class="btn btn-plum" type="submit">
+
                 Cari
+
             </button>
 
             <?php if ($cari !== ''): ?>
@@ -1102,7 +1223,9 @@ if ($hasilPengajuan === 'berhasil') {
                     class="btn btn-outline"
                     href="index.php?status=<?= reservasiEscape($filter) ?>"
                 >
+
                     Reset
+
                 </a>
 
             <?php endif; ?>
@@ -1134,7 +1257,9 @@ if ($hasilPengajuan === 'berhasil') {
                         class="btn btn-pink"
                         href="../../index.php#katalog"
                     >
+
                         Jelajahi Katalog
+
                     </a>
 
                 <?php else: ?>
@@ -1148,9 +1273,11 @@ if ($hasilPengajuan === 'berhasil') {
 
                     <a
                         class="btn btn-outline"
-                        href="reservasi/index.php?id=<?= (int) $item['id_reservasi'] ?>"
+                        href="index.php"
                     >
-                        Lihat Reservasi →
+
+                        Lihat Semua Reservasi
+
                     </a>
 
                 <?php endif; ?>
@@ -1185,6 +1312,9 @@ if ($hasilPengajuan === 'berhasil') {
                     $sudahBayar =
                         $statusBayar === 'berhasil';
 
+                    $kedaluwarsa =
+                        $statusBayar === 'kedaluwarsa';
+
                     $tidakAktif = in_array(
                         $statusReservasi,
                         ['ditolak_admin', 'cancelled'],
@@ -1192,9 +1322,14 @@ if ($hasilPengajuan === 'berhasil') {
                     );
 
                     $bolehBayar =
-                        $statusReservasi
+                        !$kedaluwarsa
+
+                        && $statusReservasi
                             === 'menunggu_persetujuan'
+
                         && $statusBayar === 'menunggu';
+
+                    // Batas pengajuan pembatalan 30 menit.
 
                     $dibuat = strtotime(
                         $item['dibuat_pada']
@@ -1206,12 +1341,16 @@ if ($hasilPengajuan === 'berhasil') {
                         && time() <= $dibuat + 1800;
 
                     $bolehBatal =
-                        $statusReservasi
+                        !$kedaluwarsa
+
+                        && $statusReservasi
                             === 'menunggu_persetujuan'
 
                         && $dalamBatasPembatalan
 
                         && $statusPengajuan === '';
+
+                    // Ringkasan barang.
 
                     $ringkasanBarang = [];
 
@@ -1225,27 +1364,64 @@ if ($hasilPengajuan === 'berhasil') {
                             . (int) $detail['jumlah'];
                     }
 
-                    $statusAsli = match ($statusReservasi) {
+                    // Status asli reservasi.
 
-                        'menunggu_persetujuan' =>
-                            $sudahBayar
-                                ? 'Menunggu persetujuan'
-                                : 'Belum dibayar',
+                    $statusAsli = $kedaluwarsa
+                        ? 'Dibatalkan otomatis'
+                        : match ($statusReservasi) {
 
-                        'confirmed' => 'Menunggu pengambilan',
+                            'menunggu_persetujuan' =>
+                                $sudahBayar
+                                    ? 'Menunggu persetujuan'
+                                    : 'Belum dibayar',
 
-                        'diambil' => 'Sedang disewa',
+                            'confirmed' =>
+                                'Menunggu pengambilan',
 
-                        'pengembalian' => 'Proses pengembalian',
+                            'diambil' =>
+                                'Sedang disewa',
 
-                        'selesai' => 'Selesai',
+                            'pengembalian' =>
+                                'Proses pengembalian',
 
-                        'ditolak_admin' => 'Ditolak admin',
+                            'selesai' =>
+                                'Selesai',
 
-                        'cancelled' => 'Dibatalkan',
+                            'ditolak_admin' =>
+                                'Ditolak admin',
 
-                        default => 'Status tidak diketahui',
-                    };
+                            'cancelled' =>
+                                'Dibatalkan',
+
+                            default =>
+                                'Status tidak diketahui',
+                        };
+
+                    // Label pembayaran.
+
+                    [$labelBayar, $kelasBayar] =
+                        match ($statusBayar) {
+
+                            'berhasil' => [
+                                'Pembayaran berhasil',
+                                'success'
+                            ],
+
+                            'menunggu' => [
+                                'Menunggu pembayaran',
+                                'waiting'
+                            ],
+
+                            'kedaluwarsa' => [
+                                'Pembayaran kedaluwarsa',
+                                'danger'
+                            ],
+
+                            default => [
+                                'Belum ada pembayaran',
+                                'waiting'
+                            ],
+                        };
 
                     ?>
 
@@ -1286,9 +1462,13 @@ if ($hasilPengajuan === 'berhasil') {
 
                                 </div>
 
-                                <span class="status <?= reservasiEscape($kelasStatus) ?>">
+                                <span class="status <?= reservasiEscape(
+                                    $kelasStatus
+                                ) ?>">
 
-                                    <?= reservasiEscape($labelStatus) ?>
+                                    <?= reservasiEscape(
+                                        $labelStatus
+                                    ) ?>
 
                                 </span>
 
@@ -1326,11 +1506,15 @@ if ($hasilPengajuan === 'berhasil') {
                                 <span class="detail-toggle">
 
                                     <span class="toggle-open">
+
                                         Lihat Detail
+
                                     </span>
 
                                     <span class="toggle-close">
+
                                         Tutup Detail
+
                                     </span>
 
                                     <svg
@@ -1342,7 +1526,9 @@ if ($hasilPengajuan === 'berhasil') {
                                         stroke-linejoin="round"
                                         aria-hidden="true"
                                     >
+
                                         <path d="m6 9 6 6 6-6"/>
+
                                     </svg>
 
                                 </span>
@@ -1360,7 +1546,9 @@ if ($hasilPengajuan === 'berhasil') {
                                 <div>
 
                                     <span class="info-label">
+
                                         Mulai sewa
+
                                     </span>
 
                                     <strong class="info-value">
@@ -1376,7 +1564,9 @@ if ($hasilPengajuan === 'berhasil') {
                                 <div>
 
                                     <span class="info-label">
+
                                         Akhir sewa
+
                                     </span>
 
                                     <strong class="info-value">
@@ -1392,7 +1582,9 @@ if ($hasilPengajuan === 'berhasil') {
                                 <div>
 
                                     <span class="info-label">
+
                                         Batas pengembalian
+
                                     </span>
 
                                     <strong class="info-value">
@@ -1409,7 +1601,9 @@ if ($hasilPengajuan === 'berhasil') {
                                 <div>
 
                                     <span class="info-label">
+
                                         Status reservasi
+
                                     </span>
 
                                     <strong class="info-value">
@@ -1427,13 +1621,17 @@ if ($hasilPengajuan === 'berhasil') {
                             <!-- DETAIL BARANG -->
 
                             <h3 class="detail-title">
+
                                 Barang dan paket yang dipesan
+
                             </h3>
 
                             <?php if (!$item['detail_item']): ?>
 
                                 <p class="description">
+
                                     Detail barang belum tersedia.
+
                                 </p>
 
                             <?php endif; ?>
@@ -1478,6 +1676,8 @@ if ($hasilPengajuan === 'berhasil') {
 
                             <?php endforeach; ?>
 
+                            <!-- TOTAL RESERVASI -->
+
                             <div class="booking-total">
 
                                 <span>Total reservasi</span>
@@ -1492,7 +1692,7 @@ if ($hasilPengajuan === 'berhasil') {
 
                             </div>
 
-                            <!-- PEMBAYARAN -->
+                            <!-- PEMBAYARAN QRIS -->
 
                             <section class="payment-panel">
 
@@ -1500,66 +1700,147 @@ if ($hasilPengajuan === 'berhasil') {
 
                                     <strong>Pembayaran QRIS</strong>
 
-                                    <span class="status <?= $sudahBayar
-                                        ? 'success'
-                                        : 'waiting' ?>">
+                                    <span class="status <?= reservasiEscape(
+                                        $kelasBayar
+                                    ) ?>">
 
-                                        <?= $sudahBayar
-                                            ? 'Pembayaran berhasil'
-                                            : (
-                                                $statusBayar === 'menunggu'
-                                                    ? 'Menunggu pembayaran'
-                                                    : 'Belum ada pembayaran'
-                                            ) ?>
+                                        <?= reservasiEscape(
+                                            $labelBayar
+                                        ) ?>
 
                                     </span>
 
                                 </div>
 
-                                <p class="description">
+                                <!-- PEMBAYARAN KEDALUWARSA -->
 
-                                    <?php if ($statusReservasi === 'ditolak_admin'): ?>
+                                <?php if ($kedaluwarsa): ?>
 
-                                        Reservasi ini ditolak oleh admin.
+                                    <div class="expired-notice">
 
-                                    <?php elseif ($statusReservasi === 'cancelled'): ?>
+                                        <svg
+                                            viewBox="0 0 24 24"
+                                            fill="none"
+                                            stroke="currentColor"
+                                            stroke-width="1.8"
+                                            stroke-linecap="round"
+                                            stroke-linejoin="round"
+                                            aria-hidden="true"
+                                        >
 
-                                        Reservasi ini telah dibatalkan.
+                                            <circle cx="12" cy="12" r="9"/>
 
-                                    <?php elseif ($sudahBayar): ?>
+                                            <path d="M12 7v5l3 2"/>
 
-                                        Pembayaran simulasi telah dikonfirmasi.
+                                        </svg>
 
-                                    <?php elseif ($bolehBayar): ?>
+                                        <div>
 
-                                        Selesaikan pembayaran QRIS
-                                        untuk melanjutkan reservasi.
+                                            <strong>
 
-                                    <?php else: ?>
+                                                Batas pembayaran telah habis
 
-                                        Informasi pembayaran
-                                        belum tersedia.
+                                            </strong>
 
-                                    <?php endif; ?>
+                                            <p>
 
-                                </p>
+                                                Reservasi dibatalkan otomatis
+                                                karena pembayaran tidak
+                                                diselesaikan dalam waktu
 
-                                <?php if ($bolehBayar): ?>
+                                                <?= CAMPORA_BATAS_BAYAR ?>
+
+                                                menit.
+
+                                            </p>
+
+                                            <p style="margin-top:6px;">
+
+                                                Alokasi perlengkapan telah
+                                                dilepas kembali. Tidak ada
+                                                pengembalian dana karena
+                                                pembayaran belum dilakukan.
+
+                                            </p>
+
+                                        </div>
+
+                                    </div>
 
                                     <a
                                         class="btn btn-pink"
-                                        href="qris.php?id=<?= $id ?>"
+                                        href="../../index.php#katalog"
                                     >
-                                        Lanjutkan Pembayaran
+
+                                        Buat Reservasi Baru →
+
                                     </a>
+
+                                <?php else: ?>
+
+                                    <p class="description">
+
+                                        <?php if (
+                                            $statusReservasi
+                                            === 'ditolak_admin'
+                                        ): ?>
+
+                                            Reservasi ini ditolak oleh admin.
+
+                                        <?php elseif (
+                                            $statusReservasi
+                                            === 'cancelled'
+                                        ): ?>
+
+                                            Reservasi ini telah dibatalkan.
+
+                                        <?php elseif ($sudahBayar): ?>
+
+                                            Pembayaran simulasi telah
+                                            dikonfirmasi.
+
+                                        <?php elseif ($bolehBayar): ?>
+
+                                            Selesaikan pembayaran QRIS
+                                            dalam waktu
+
+                                            <?= CAMPORA_BATAS_BAYAR ?>
+
+                                            menit sejak reservasi dibuat.
+
+                                        <?php else: ?>
+
+                                            Informasi pembayaran
+                                            belum tersedia.
+
+                                        <?php endif; ?>
+
+                                    </p>
+
+                                    <?php if ($bolehBayar): ?>
+
+                                        <a
+                                            class="btn btn-pink"
+                                            href="qris.php?id=<?= $id ?>"
+                                        >
+
+                                            Lanjutkan Pembayaran
+
+                                        </a>
+
+                                    <?php endif; ?>
 
                                 <?php endif; ?>
 
                                 <!-- INFORMASI REFUND -->
 
                                 <?php if (
-                                    $statusRefund !== ''
-                                    || ($tidakAktif && $sudahBayar)
+                                    !$kedaluwarsa
+
+                                    && (
+                                        $statusRefund !== ''
+                                        || ($tidakAktif && $sudahBayar)
+                                    )
                                 ): ?>
 
                                     <?php
@@ -1601,9 +1882,11 @@ if ($hasilPengajuan === 'berhasil') {
                                             <strong>
 
                                                 <?= $item['nominal_refund'] !== null
+
                                                     ? reservasiRupiah(
                                                         $item['nominal_refund']
                                                     )
+
                                                     : 'Belum tersedia' ?>
 
                                             </strong>
@@ -1614,7 +1897,9 @@ if ($hasilPengajuan === 'berhasil') {
 
                                             <span>Status refund</span>
 
-                                            <span class="status <?= $kelasRefund ?>">
+                                            <span class="status <?= reservasiEscape(
+                                                $kelasRefund
+                                            ) ?>">
 
                                                 <?= reservasiEscape(
                                                     $labelRefund
@@ -1643,11 +1928,17 @@ if ($hasilPengajuan === 'berhasil') {
 
                                         </p>
 
-                                        <?php if (!empty($item['catatan_refund'])): ?>
+                                        <?php if (
+                                            !empty($item['catatan_refund'])
+                                        ): ?>
 
                                             <p class="refund-note">
 
-                                                <strong>Catatan admin:</strong>
+                                                <strong>
+
+                                                    Catatan admin:
+
+                                                </strong>
 
                                                 <?= nl2br(reservasiEscape(
                                                     $item['catatan_refund']
@@ -1657,11 +1948,17 @@ if ($hasilPengajuan === 'berhasil') {
 
                                         <?php endif; ?>
 
-                                        <?php if ($statusRefund === 'berhasil'): ?>
+                                        <?php if (
+                                            $statusRefund === 'berhasil'
+                                        ): ?>
 
                                             <div class="refund-row">
 
-                                                <span>Refund selesai pada</span>
+                                                <span>
+
+                                                    Refund selesai pada
+
+                                                </span>
 
                                                 <strong>
 
@@ -1674,13 +1971,19 @@ if ($hasilPengajuan === 'berhasil') {
 
                                             </div>
 
-                                            <?php if (!empty($item['catatan_konfirmasi'])): ?>
+                                            <?php if (
+                                                !empty($item['catatan_konfirmasi'])
+                                            ): ?>
 
                                                 <p class="refund-note">
 
                                                     <strong>
+
                                                         Catatan konfirmasi:
+
                                                     </strong>
+
+                                                    <br>
 
                                                     <?= nl2br(reservasiEscape(
                                                         $item['catatan_konfirmasi']
@@ -1692,23 +1995,31 @@ if ($hasilPengajuan === 'berhasil') {
 
                                             <?php if (
                                                 (int) $item['ada_bukti_refund'] === 1
+
                                                 && (int) $item['id_refund'] > 0
                                             ): ?>
 
                                                 <a
                                                     class="btn btn-pink"
+
                                                     href="../../akun/bukti_refund.php?id=<?= (int) $item['id_refund'] ?>"
+
                                                     target="_blank"
+
                                                     rel="noopener noreferrer"
                                                 >
+
                                                     Lihat Bukti Refund ↗
+
                                                 </a>
 
                                             <?php else: ?>
 
                                                 <p class="refund-note">
+
                                                     Bukti refund belum tersedia.
                                                     Silakan hubungi admin.
+
                                                 </p>
 
                                             <?php endif; ?>
@@ -1722,16 +2033,27 @@ if ($hasilPengajuan === 'berhasil') {
                                 <!-- PEMBATALAN RESERVASI -->
 
                                 <?php if (
-                                    $statusPengajuan !== ''
-                                    || $statusReservasi
-                                        === 'menunggu_persetujuan'
+                                    !$kedaluwarsa
+
+                                    && (
+                                        $statusPengajuan !== ''
+
+                                        || $statusReservasi
+                                            === 'menunggu_persetujuan'
+                                    )
                                 ): ?>
 
                                     <section class="cancel-panel">
 
-                                        <h3>Pembatalan Reservasi</h3>
+                                        <h3>
 
-                                        <?php if ($statusPengajuan === 'pending'): ?>
+                                            Pembatalan Reservasi
+
+                                        </h3>
+
+                                        <?php if (
+                                            $statusPengajuan === 'pending'
+                                        ): ?>
 
                                             <p class="description">
 
@@ -1740,25 +2062,36 @@ if ($hasilPengajuan === 'berhasil') {
 
                                             </p>
 
-                                        <?php elseif ($statusPengajuan === 'approved'): ?>
+                                        <?php elseif (
+                                            $statusPengajuan === 'approved'
+                                        ): ?>
 
                                             <p class="description">
 
-                                                Pengajuan pembatalan telah disetujui.
+                                                Pengajuan pembatalan
+                                                telah disetujui.
 
                                             </p>
 
-                                        <?php elseif ($statusPengajuan === 'rejected'): ?>
+                                        <?php elseif (
+                                            $statusPengajuan === 'rejected'
+                                        ): ?>
 
                                             <p class="description">
 
                                                 Pengajuan pembatalan ditolak.
 
-                                                <?php if (!empty($item['catatan_staff'])): ?>
+                                                <?php if (
+                                                    !empty($item['catatan_staff'])
+                                                ): ?>
 
                                                     <br>
 
-                                                    <strong>Catatan petugas:</strong>
+                                                    <strong>
+
+                                                        Catatan petugas:
+
+                                                    </strong>
 
                                                     <?= reservasiEscape(
                                                         $item['catatan_staff']
@@ -1772,9 +2105,9 @@ if ($hasilPengajuan === 'berhasil') {
 
                                             <p class="description">
 
-                                                Kamu dapat mengajukan pembatalan
-                                                dalam 30 menit setelah reservasi
-                                                dibuat.
+                                                Kamu dapat mengajukan
+                                                pembatalan dalam 30 menit
+                                                setelah reservasi dibuat.
 
                                             </p>
 
@@ -1794,7 +2127,9 @@ if ($hasilPengajuan === 'berhasil') {
                                                     type="submit"
                                                     class="btn btn-plum"
                                                 >
+
                                                     Ajukan Pembatalan
+
                                                 </button>
 
                                             </form>
@@ -1830,7 +2165,9 @@ if ($hasilPengajuan === 'berhasil') {
 
 </main>
 
-<!-- MODAL KONFIRMASI PEMBATALAN -->
+<!-- ==================================================
+     MODAL KONFIRMASI PEMBATALAN
+================================================== -->
 
 <dialog
     class="cancel-modal"
@@ -1839,7 +2176,9 @@ if ($hasilPengajuan === 'berhasil') {
 >
 
     <h2 id="cancelTitle">
+
         Ajukan Pembatalan?
+
     </h2>
 
     <p class="description">
@@ -1854,8 +2193,8 @@ if ($hasilPengajuan === 'berhasil') {
         <strong>Perhatian:</strong>
 
         Pengajuan pembatalan tidak langsung membatalkan
-        reservasi. Petugas akan memeriksa dan
-        memberikan keputusan terlebih dahulu.
+        reservasi. Petugas akan memeriksa dan memberikan
+        keputusan terlebih dahulu.
 
     </div>
 
@@ -1867,7 +2206,9 @@ if ($hasilPengajuan === 'berhasil') {
             id="cancelClose"
             autofocus
         >
+
             Tidak, Kembali
+
         </button>
 
         <button
@@ -1875,7 +2216,9 @@ if ($hasilPengajuan === 'berhasil') {
             type="button"
             id="cancelConfirm"
         >
+
             Ya, Ajukan
+
         </button>
 
     </div>
@@ -1886,7 +2229,9 @@ if ($hasilPengajuan === 'berhasil') {
 
 (() => {
 
-    const modal = document.getElementById('cancelModal');
+    const modal = document.getElementById(
+        'cancelModal'
+    );
 
     const closeButton = document.getElementById(
         'cancelClose'
@@ -1898,7 +2243,9 @@ if ($hasilPengajuan === 'berhasil') {
 
     let activeForm = null;
 
-    // Konfirmasi pengajuan pembatalan.
+    // ==========================================
+    // KONFIRMASI PENGAJUAN PEMBATALAN
+    // ==========================================
 
     document.querySelectorAll('.cancel-form')
         .forEach(form => {
@@ -1925,7 +2272,15 @@ if ($hasilPengajuan === 'berhasil') {
 
         activeForm = null;
 
+        confirmButton.disabled = false;
+
+        closeButton.disabled = false;
+
+        confirmButton.textContent = 'Ya, Ajukan';
+
     });
+
+    // Menutup modal jika klik di luar.
 
     modal.addEventListener('click', event => {
 
@@ -1935,15 +2290,22 @@ if ($hasilPengajuan === 'berhasil') {
 
             if (
                 event.clientX < rect.left
+
                 || event.clientX > rect.right
+
                 || event.clientY < rect.top
+
                 || event.clientY > rect.bottom
             ) {
+
                 modal.close();
+
             }
         }
 
     });
+
+    // Mengirim pengajuan pembatalan.
 
     confirmButton.addEventListener('click', () => {
 
@@ -1959,24 +2321,32 @@ if ($hasilPengajuan === 'berhasil') {
 
     });
 
-    // Otomatis menuju detail reservasi jika
-    // dibuka melalui parameter ID dari dashboard.
+    // ==========================================
+    // OTOMATIS MEMBUKA DETAIL DARI DASHBOARD
+    // ==========================================
 
     const targetId = <?= json_encode(
-        $idDetail ? 'reservasi-' . $idDetail : ''
+        $idDetail
+            ? 'reservasi-' . $idDetail
+            : ''
     ) ?>;
 
     if (targetId) {
 
-        const target = document.getElementById(targetId);
+        const target = document.getElementById(
+            targetId
+        );
 
         if (target) {
 
             target.open = true;
 
             target.scrollIntoView({
+
                 behavior: 'smooth',
+
                 block: 'start'
+
             });
 
         }
@@ -1987,3 +2357,6 @@ if ($hasilPengajuan === 'berhasil') {
 </script>
 
 <?php require $root . '/includes/user/footer.php'; ?>
+
+</body>
+</html>

@@ -10,12 +10,32 @@ require_once $root
 
 $petugas = $admin;
 
-$tabInput = $_GET['tab'] ?? 'menunggu';
+// ==========================================
+// FILTER TAB
+// ==========================================
 
-$tab = is_string($tabInput)
-    && in_array($tabInput, ['menunggu', 'riwayat', 'refund'], true)
-        ? $tabInput
-        : 'menunggu';
+$daftarTab = [
+    'menunggu' => 'Menunggu keputusan',
+    'riwayat' => 'Riwayat pengajuan',
+    'refund_pending' => 'Menunggu refund',
+    'refund' => 'Riwayat refund'
+];
+
+$tab = $_GET['tab'] ?? 'menunggu';
+
+if (!is_string($tab) || !isset($daftarTab[$tab])) {
+    $tab = 'menunggu';
+}
+
+$isRefund = in_array(
+    $tab,
+    ['refund_pending', 'refund'],
+    true
+);
+
+// ==========================================
+// NOTIFIKASI
+// ==========================================
 
 $pesanBerhasil = $_SESSION['pembatalan_berhasil'] ?? '';
 $pesanError = $_SESSION['pembatalan_error'] ?? '';
@@ -25,20 +45,30 @@ unset(
     $_SESSION['pembatalan_error']
 );
 
+// ==========================================
+// DATA AWAL
+// ==========================================
+
 $menunggu = [];
 $riwayat = [];
-$daftarRefund = [];
+$refundPending = [];
+$refundFinal = [];
 $itemPerPesanan = [];
 
 $jumlahDiterima = 0;
 $jumlahDitolak = 0;
+
 $totalRefund = 0;
+$totalRefundPending = 0;
+$totalRefundBerhasil = 0;
 
 $gagalMemuat = false;
 $transaksiAktif = false;
+
 $sekarang = new DateTimeImmutable('now');
 
 try {
+
     $koneksi->query(
         'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'
     );
@@ -46,7 +76,12 @@ try {
     $koneksi->begin_transaction(
         MYSQLI_TRANS_START_WITH_CONSISTENT_SNAPSHOT
     );
+
     $transaksiAktif = true;
+
+    // ======================================
+    // DATA PENGAJUAN PEMBATALAN
+    // ======================================
 
     $daftarPengajuan = pbRows(
         $koneksi,
@@ -58,6 +93,7 @@ try {
             pg.status_pengajuan,
             pg.diproses_pada,
             pg.catatan_staff,
+
             r.kode_booking,
             r.nama_kontak,
             r.telepon_kontak,
@@ -66,29 +102,47 @@ try {
             r.tanggal_akhir,
             r.status_reservasi,
             r.diambil_pada,
+
             p.id_pembayaran,
             p.nominal,
             p.status_pembayaran,
+
             f.id_refund,
+
             petugas.nama AS nama_petugas
-         FROM pengajuan_pembatalan AS pg
-         INNER JOIN reservasi AS r
+
+        FROM pengajuan_pembatalan pg
+
+        JOIN reservasi r
             ON r.id_reservasi = pg.id_reservasi
-         LEFT JOIN pembayaran AS p
+
+        LEFT JOIN pembayaran p
             ON p.id_reservasi = r.id_reservasi
-         LEFT JOIN refund AS f
+
+        LEFT JOIN refund f
             ON f.id_pembayaran = p.id_pembayaran
-         LEFT JOIN pengguna AS petugas
+
+        LEFT JOIN pengguna petugas
             ON petugas.id_pengguna = pg.diproses_oleh
-         ORDER BY pg.diajukan_pada ASC, pg.id_pengajuan ASC"
+
+        ORDER BY
+            pg.diajukan_pada ASC,
+            pg.id_pengajuan ASC"
     );
 
     foreach ($daftarPengajuan as $baris) {
-        $dibuat = new DateTimeImmutable($baris['dibuat_pada']);
-        $diajukan = new DateTimeImmutable($baris['diajukan_pada']);
+
+        $dibuat = new DateTimeImmutable(
+            $baris['dibuat_pada']
+        );
+
+        $diajukan = new DateTimeImmutable(
+            $baris['diajukan_pada']
+        );
 
         $selisih =
-            $diajukan->getTimestamp() - $dibuat->getTimestamp();
+            $diajukan->getTimestamp()
+            - $dibuat->getTimestamp();
 
         $kendala = [];
 
@@ -98,8 +152,7 @@ try {
             || $diajukan > $sekarang
         ) {
             $kendala[] =
-                'Waktu pengajuan tidak memenuhi batas '
-                . '30 menit sejak pesanan dibuat.';
+                'Pengajuan tidak memenuhi batas 30 menit.';
         }
 
         if (
@@ -111,14 +164,12 @@ try {
             || $baris['diambil_pada'] !== null
         ) {
             $kendala[] =
-                'Pesanan sudah diambil atau statusnya '
-                . 'tidak lagi dapat dibatalkan.';
+                'Status reservasi tidak dapat dibatalkan.';
         }
 
         if ($baris['id_refund'] !== null) {
             $kendala[] =
-                'Pembayaran sudah memiliki refund. '
-                . 'Refund tambahan tidak akan dibuat.';
+                'Pembayaran sudah memiliki refund.';
         }
 
         if (
@@ -126,20 +177,26 @@ try {
             && $baris['status_pembayaran'] !== 'berhasil'
         ) {
             $kendala[] =
-                'Status pembayaran perlu diperiksa terlebih dahulu.';
+                'Status pembayaran perlu diperiksa.';
         }
 
+        $baris['selisih_detik'] = $selisih;
         $baris['kendala'] = $kendala;
         $baris['boleh_terima'] = $kendala === [];
 
         if ($baris['status_pengajuan'] === 'pending') {
+
             $menunggu[] = $baris;
+
         } else {
+
             $riwayat[] = $baris;
 
             if ($baris['status_pengajuan'] === 'approved') {
                 $jumlahDiterima++;
-            } elseif ($baris['status_pengajuan'] === 'rejected') {
+            }
+
+            if ($baris['status_pengajuan'] === 'rejected') {
                 $jumlahDitolak++;
             }
         }
@@ -148,6 +205,7 @@ try {
     usort(
         $riwayat,
         static function (array $a, array $b): int {
+
             $banding = strcmp(
                 (string) $b['diproses_pada'],
                 (string) $a['diproses_pada']
@@ -155,9 +213,14 @@ try {
 
             return $banding !== 0
                 ? $banding
-                : (int) $b['id_pengajuan'] <=> (int) $a['id_pengajuan'];
+                : (int) $b['id_pengajuan']
+                    <=> (int) $a['id_pengajuan'];
         }
     );
+
+    // ======================================
+    // DETAIL BARANG DAN PAKET
+    // ======================================
 
     $daftarItem = pbRows(
         $koneksi,
@@ -166,18 +229,28 @@ try {
             d.nama_item_saat_pesan,
             d.jumlah,
             d.subtotal
-         FROM detail_reservasi AS d
-         WHERE EXISTS (
-             SELECT 1
-             FROM pengajuan_pembatalan AS pg
-             WHERE pg.id_reservasi = d.id_reservasi
-         )
-         ORDER BY d.id_reservasi, d.id_detail"
+
+        FROM detail_reservasi d
+
+        WHERE EXISTS (
+            SELECT 1
+            FROM pengajuan_pembatalan pg
+            WHERE pg.id_reservasi = d.id_reservasi
+        )
+
+        ORDER BY d.id_reservasi, d.id_detail"
     );
 
     foreach ($daftarItem as $item) {
-        $itemPerPesanan[(int) $item['id_reservasi']][] = $item;
+
+        $itemPerPesanan[
+            (int) $item['id_reservasi']
+        ][] = $item;
     }
+
+    // ======================================
+    // DATA REFUND
+    // ======================================
 
     $daftarRefund = pbRows(
         $koneksi,
@@ -187,141 +260,284 @@ try {
             f.sumber_refund,
             f.diproses_pada,
             f.catatan_administrasi,
+            f.status_refund,
+            f.diselesaikan_pada,
+            f.catatan_konfirmasi,
+
             p.nominal AS nominal_pembayaran,
+
             r.kode_booking,
             r.nama_kontak,
-            petugas.nama AS nama_petugas
-         FROM refund AS f
-         INNER JOIN pembayaran AS p
+
+            petugas.nama AS nama_petugas,
+            admin.nama AS nama_konfirmasi
+
+        FROM refund f
+
+        JOIN pembayaran p
             ON p.id_pembayaran = f.id_pembayaran
-         INNER JOIN reservasi AS r
+
+        JOIN reservasi r
             ON r.id_reservasi = p.id_reservasi
-         LEFT JOIN pengguna AS petugas
+
+        LEFT JOIN pengguna petugas
             ON petugas.id_pengguna = f.diproses_oleh
-         ORDER BY f.diproses_pada DESC, f.id_refund DESC"
+
+        LEFT JOIN pengguna admin
+            ON admin.id_pengguna = f.dikonfirmasi_oleh
+
+        ORDER BY
+            f.diproses_pada DESC,
+            f.id_refund DESC"
     );
 
     foreach ($daftarRefund as $refund) {
-        $totalRefund += (int) $refund['nominal_refund'];
+
+        $nominal = (int) $refund['nominal_refund'];
+
+        $totalRefund += $nominal;
+
+        if ($refund['status_refund'] === 'diproses') {
+
+            $refundPending[] = $refund;
+            $totalRefundPending += $nominal;
+
+        } else {
+
+            $refundFinal[] = $refund;
+
+            if ($refund['status_refund'] === 'berhasil') {
+                $totalRefundBerhasil += $nominal;
+            }
+        }
     }
 
     $koneksi->commit();
     $transaksiAktif = false;
-} catch (mysqli_sql_exception $e) {
+
+} catch (Throwable $e) {
+
     if ($transaksiAktif) {
+
         try {
             $koneksi->rollback();
-        } catch (mysqli_sql_exception $rollbackError) {
-            error_log(
-                'CAMPORA rollback daftar pembatalan staf: '
-                . $rollbackError->getMessage()
-            );
+        } catch (Throwable $rollbackError) {
+            error_log($rollbackError->getMessage());
         }
     }
 
     error_log(
-        'CAMPORA daftar pembatalan staf: ' . $e->getMessage()
+        'CAMPORA pembatalan staf: '
+        . $e->getMessage()
     );
 
-    http_response_code(500);
     $gagalMemuat = true;
+
+    http_response_code(500);
 }
+
+// ==========================================
+// DATA SESUAI TAB
+// ==========================================
+
+$jumlahTab = [
+    'menunggu' => count($menunggu),
+    'riwayat' => count($riwayat),
+    'refund_pending' => count($refundPending),
+    'refund' => count($refundFinal),
+];
+
+$daftarTampil = match ($tab) {
+    'menunggu' => $menunggu,
+    'riwayat' => $riwayat,
+    'refund_pending' => $refundPending,
+    'refund' => $refundFinal,
+};
 
 $labelSumber = [
     'penolakan_admin' => 'Penolakan admin',
-    'pembatalan_user' => 'Pembatalan penyewa',
+    'pembatalan_user' => 'Pembatalan penyewa'
 ];
 
-$daftarTampil = $tab === 'menunggu' ? $menunggu : $riwayat;
 ?>
+
 <!DOCTYPE html>
 <html lang="id">
+
 <head>
+
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1">
+
     <title>Pembatalan &amp; Refund Staf | CAMPORA</title>
 
     <style>
-        * { box-sizing: border-box; }
+
+        :root {
+            --ink: #142030;
+            --plum: #732553;
+            --pink: #ff739d;
+            --paper: #f5efe9;
+            --card: #fffaf5;
+            --border: #e7d8cc;
+            --muted: #756458;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        [hidden] {
+            display: none !important;
+        }
 
         body {
             margin: 0;
-            background: #f5efe9;
-            color: #172636;
+            background: var(--paper);
+            color: var(--ink);
             font-family: "Segoe UI", Arial, sans-serif;
         }
 
         .sc-main {
             width: 100%;
-            min-width: 0;
             max-width: 1600px;
             margin: 0 auto;
-            padding: clamp(28px, 4.5vw, 64px)
-                     clamp(16px, 4vw, 60px) 40px;
+            padding: clamp(24px, 4vw, 64px);
         }
 
         .sc-main h1 {
             margin: 0;
-            font-size: clamp(30px, 3.2vw, 48px);
-            line-height: 1.2;
+            font-size: clamp(32px, 4vw, 48px);
+            letter-spacing: -.035em;
         }
 
         .sc-summary {
-            margin: 12px 0 26px;
-            color: #66564c;
+            margin: 12px 0 24px;
+            color: var(--muted);
             line-height: 1.8;
         }
+
+        /* NOTIFIKASI */
+
+        .sc-notice {
+            margin-bottom: 20px;
+            padding: 16px 20px;
+            border-radius: 13px;
+            background: #f7ead0;
+            color: #80501b;
+            line-height: 1.6;
+        }
+
+        .sc-notice.success {
+            background: #e0efe7;
+            color: #215a47;
+        }
+
+        .sc-notice.error {
+            background: #f9e0e5;
+            color: #a82240;
+        }
+
+        .sc-notice.info {
+            background: #dfebf2;
+            color: #31586f;
+        }
+
+        /* RINGKASAN REFUND */
+
+        .sc-cards {
+            display: grid;
+            grid-template-columns:
+                repeat(3, minmax(0, 1fr));
+            gap: 14px;
+            margin-bottom: 24px;
+        }
+
+        .sc-card {
+            padding: 20px;
+            border: 1px solid var(--border);
+            border-radius: 18px;
+            background: var(--card);
+        }
+
+        .sc-card small {
+            display: block;
+            color: var(--muted);
+            font-size: 13px;
+            margin-bottom: 10px;
+        }
+
+        .sc-card strong {
+            font-size: clamp(20px, 2vw, 27px);
+            overflow-wrap: anywhere;
+        }
+
+        /* TAB */
 
         .sc-tabs {
             display: flex;
             flex-wrap: wrap;
             gap: 8px;
-            margin-bottom: 22px;
+            margin-bottom: 20px;
         }
 
-        .sc-button {
+        .sc-tab,
+        .sc-btn {
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            padding: 10px 15px;
-            border: 1px solid #ddbdcc;
+
+            padding: 11px 17px;
+
+            border: 1px solid #dfc9cc;
             border-radius: 999px;
-            background: #f3e4da;
-            color: #81264f;
+
+            background: #f2e4db;
+            color: var(--plum);
+
             font: inherit;
-            font-size: .9rem;
+            font-size: 13px;
             font-weight: 700;
             text-decoration: none;
             cursor: pointer;
-            white-space: nowrap;
         }
 
-        .sc-button:hover {
-            background: #f8dce8;
+        .sc-tab.active,
+        .sc-btn.primary {
+            background: var(--pink);
+            border-color: var(--pink);
+            color: var(--ink);
         }
 
-        .sc-button[aria-current="page"],
-        .sc-button.primary {
-            border-color: #ff8db4;
-            background: #ff8db4;
-            color: #172636;
+        .sc-tab:hover,
+        .sc-btn:hover {
+            filter: brightness(.96);
         }
 
-        .sc-button:disabled {
-            opacity: .55;
+        .sc-btn:disabled {
+            opacity: .5;
             cursor: not-allowed;
         }
 
+        .sc-main :focus-visible {
+            outline: 2px solid var(--plum);
+            outline-offset: 3px;
+        }
+
+        /* PANEL DAN FILTER */
+
         .sc-panel {
+            border: 1px solid var(--border);
+            border-radius: 20px;
+            background: var(--card);
             overflow: hidden;
-            border: 1px solid #e8cdbb;
-            border-radius: 22px;
-            background: #fffaf5;
         }
 
         .sc-filters {
             display: grid;
-            grid-template-columns: minmax(0, 2fr) minmax(200px, 1fr);
+            grid-template-columns: 2fr 1fr;
             gap: 18px;
             padding: 24px;
         }
@@ -330,29 +546,28 @@ $daftarTampil = $tab === 'menunggu' ? $menunggu : $riwayat;
             display: block;
             margin-bottom: 8px;
             font-weight: 700;
+            font-size: 14px;
         }
 
         .sc-input,
         .sc-select,
         .sc-textarea {
             width: 100%;
-            padding: 11px 14px;
-            border: 1px solid #ceab97;
-            border-radius: 13px;
+            padding: 12px 15px;
+            border: 1px solid #d5c1b5;
+            border-radius: 12px;
+            color: var(--ink);
             background: #fffdf9;
-            color: inherit;
             font: inherit;
+            font-size: 14px;
         }
 
         .sc-textarea {
-            min-height: 100px;
+            min-height: 90px;
             resize: vertical;
         }
 
-        .sc-main :focus-visible {
-            outline: 3px solid #90315f;
-            outline-offset: 3px;
-        }
+        /* TABEL */
 
         .sc-scroll {
             overflow-x: auto;
@@ -360,141 +575,120 @@ $daftarTampil = $tab === 'menunggu' ? $menunggu : $riwayat;
 
         .sc-table {
             width: 100%;
-            min-width: 1000px;
+            min-width: 780px;
             border-collapse: collapse;
             text-align: left;
+            font-size: 14px;
         }
 
-        .sc-table > thead > tr > th,
-        .sc-table > tbody > tr > td {
-            padding: 18px 16px;
+        .sc-table th,
+        .sc-table td {
+            padding: 17px;
             vertical-align: middle;
         }
 
-        .sc-table > thead > tr > th {
-            background: #f2e6da;
-            font-size: .92rem;
+        .sc-table th {
+            background: #f1e6da;
             white-space: nowrap;
+            font-size: 13px;
         }
 
-        .sc-table > tbody > tr > td {
-            border-top: 1px solid #ead9cf;
+        .sc-table td {
+            border-top: 1px solid var(--border);
         }
 
-        .sc-small {
+        .sc-code {
+            color: var(--plum);
+            font-weight: 750;
+        }
+
+        .sc-muted {
             display: block;
-            margin-top: 5px;
-            color: #66564c;
-            font-size: .85rem;
+            margin-top: 6px;
+            color: var(--muted);
+            font-size: 12px;
             line-height: 1.6;
         }
 
         .sc-badge {
             display: inline-block;
-            padding: 6px 11px;
+            padding: 6px 10px;
             border-radius: 999px;
-            background: #faead1;
-            color: #73480b;
-            font-size: .83rem;
-            font-weight: 700;
-            white-space: nowrap;
+            background: #f7ead0;
+            color: #80501b;
+            font-size: 11px;
+            font-weight: 750;
         }
 
-        .sc-badge.approved {
-            background: #e1efe7;
-            color: #205841;
+        .sc-badge.good {
+            background: #e0efe7;
+            color: #215a47;
         }
 
-        .sc-badge.rejected {
+        .sc-badge.bad {
             background: #f9e0e5;
-            color: #982340;
+            color: #a82240;
         }
+
+        /* DETAIL */
 
         .sc-detail {
             background: #fcf5ee;
         }
 
-        .sc-detail > td {
-            padding: 24px !important;
-        }
-
         .sc-detail h2 {
-            margin: 0 0 18px;
-            font-size: 1.2rem;
+            margin: 5px 0 20px;
+            font-size: 20px;
         }
 
         .sc-detail h3 {
-            margin: 20px 0 12px;
-            font-size: 1rem;
+            margin: 18px 0 10px;
+            font-size: 15px;
         }
 
         .sc-grid {
             display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 16px;
+            grid-template-columns:
+                repeat(3, minmax(0, 1fr));
+            gap: 14px;
+            margin-bottom: 20px;
         }
 
-        .sc-card {
-            padding: 16px;
-            border: 1px solid #ead9cf;
-            border-radius: 15px;
-            background: #fffaf5;
+        .sc-fact {
+            padding: 15px;
+            border: 1px solid var(--border);
+            border-radius: 13px;
+            background: var(--card);
             line-height: 1.6;
-            overflow-wrap: anywhere;
         }
 
-        .sc-card dl { margin: 0; }
-
-        .sc-card dt {
-            margin-top: 8px;
-            color: #66564c;
-            font-size: .85rem;
-        }
-
-        .sc-card dd {
-            margin: 4px 0 0;
+        .sc-fact small {
+            display: block;
+            color: var(--muted);
+            margin-bottom: 7px;
         }
 
         .sc-note {
-            padding: 16px;
-            border: 1px solid #ead9cf;
-            border-radius: 14px;
-            background: #fffaf5;
+            padding: 14px;
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            background: var(--card);
             white-space: pre-wrap;
             overflow-wrap: anywhere;
-            line-height: 1.6;
+            line-height: 1.7;
         }
 
-        .sc-notice {
-            margin: 18px 0;
-            padding: 16px 20px;
-            border-radius: 15px;
-            background: #faead1;
-            color: #73480b;
-            line-height: 1.6;
-        }
-
-        .sc-notice.success {
-            background: #e1efe7;
-            color: #205841;
-        }
-
-        .sc-notice.error {
-            background: #f9e0e5;
-            color: #982340;
-        }
-
-        .sc-notice ul {
-            margin: 8px 0 0;
+        .sc-items {
             padding-left: 20px;
+            line-height: 1.9;
         }
 
         .sc-form {
-            margin-top: 22px;
+            margin-top: 20px;
             padding: 20px;
-            border: 1px solid #e8cdbb;
-            border-radius: 16px;
-            background: #fffaf5;
+            border: 1px solid var(--border);
+            border-radius: 15px;
+            background: var(--card);
         }
 
         .sc-form-grid {
@@ -503,382 +697,648 @@ $daftarTampil = $tab === 'menunggu' ? $menunggu : $riwayat;
             gap: 18px;
         }
 
-        .sc-form-actions {
+        .sc-actions {
             display: flex;
             justify-content: flex-end;
+            flex-wrap: wrap;
+            gap: 10px;
             margin-top: 18px;
         }
 
-        .sc-items {
-            padding-left: 20px;
-            line-height: 1.8;
-        }
-
         .sc-empty {
-            padding: 32px 20px !important;
-            color: #66564c;
+            padding: 35px !important;
             text-align: center;
+            color: var(--muted);
         }
 
-        .sc-main [hidden] {
-            display: none !important;
+        /* MODAL */
+
+        .sc-modal {
+            width: min(460px, calc(100% - 32px));
+            padding: 28px;
+            border: 1px solid var(--border);
+            border-radius: 22px;
+            background: var(--card);
+            color: var(--ink);
+            box-shadow: 0 20px 60px #14203040;
         }
 
-        @media (max-width: 1000px) {
-            .sc-grid {
-                grid-template-columns: 1fr;
-            }
+        .sc-modal::backdrop {
+            background: #14203088;
         }
+
+        .sc-modal h2 {
+            margin: 0 0 14px;
+            font-size: 24px;
+        }
+
+        .sc-modal p {
+            color: var(--muted);
+            line-height: 1.7;
+        }
+
+        .sc-modal-amount {
+            color: var(--plum) !important;
+            font-size: 24px;
+            font-weight: 800;
+        }
+
+        /* RESPONSIVE */
 
         @media (max-width: 760px) {
+
             .sc-main {
-                padding: 26px 14px 30px;
+                padding: 24px 15px;
             }
 
+            .sc-cards {
+                grid-template-columns: 1fr;
+            }
+
+            .sc-grid,
             .sc-filters,
             .sc-form-grid {
                 grid-template-columns: 1fr;
             }
-
-            .sc-filters {
-                padding: 18px;
-            }
         }
+
     </style>
+
 </head>
 
 <body class="campora-staff-layout">
+
 <?php require $root . '/includes/staff/sidebar.php'; ?>
 
 <main class="sc-main">
+
     <h1>Pembatalan &amp; refund</h1>
 
+    <p class="sc-summary">
+
+        Kelola pengajuan pembatalan dan pantau
+        proses pengembalian dana penyewa.
+
+        <?php if (!$gagalMemuat): ?>
+
+            <br>
+
+            <?= count($menunggu) ?> menunggu keputusan
+
+            · <?= $jumlahDiterima ?> diterima
+
+            · <?= $jumlahDitolak ?> ditolak
+
+        <?php endif; ?>
+
+    </p>
+
+    <!-- NOTIFIKASI -->
+
     <?php if ($pesanBerhasil !== ''): ?>
+
         <div class="sc-notice success" role="status">
+
             <?= pbEscape($pesanBerhasil) ?>
+
         </div>
+
     <?php endif; ?>
 
     <?php if ($pesanError !== ''): ?>
+
         <div class="sc-notice error" role="alert">
+
             <?= pbEscape($pesanError) ?>
+
         </div>
+
     <?php endif; ?>
 
     <?php if ($gagalMemuat): ?>
+
         <div class="sc-notice error" role="alert">
-            Data pembatalan belum dapat dimuat.
+
+            Data pembatalan dan refund gagal dimuat.
             Silakan muat ulang halaman.
+
         </div>
+
     <?php else: ?>
-        <p class="sc-summary">
-            <?= count($menunggu) ?> menunggu keputusan
-            · <?= $jumlahDiterima ?> diterima
-            · <?= $jumlahDitolak ?> ditolak
-            <br>
-            Total refund tercatat:
-            <strong><?= pbEscape(pbRupiah($totalRefund)) ?></strong>
-        </p>
 
-        <nav class="sc-tabs" aria-label="Kategori pembatalan">
-            <a
-                class="sc-button"
-                href="?tab=menunggu"
-                <?= $tab === 'menunggu' ? 'aria-current="page"' : '' ?>
-            >Menunggu keputusan (<?= count($menunggu) ?>)</a>
+        <!-- RINGKASAN REFUND -->
 
-            <a
-                class="sc-button"
-                href="?tab=riwayat"
-                <?= $tab === 'riwayat' ? 'aria-current="page"' : '' ?>
-            >Riwayat pengajuan (<?= count($riwayat) ?>)</a>
+        <section class="sc-cards">
 
-            <a
-                class="sc-button"
-                href="?tab=refund"
-                <?= $tab === 'refund' ? 'aria-current="page"' : '' ?>
-            >Riwayat refund (<?= count($daftarRefund) ?>)</a>
+            <div class="sc-card">
+
+                <small>Total Refund Tercatat</small>
+
+                <strong>
+
+                    <?= pbRupiah($totalRefund) ?>
+
+                </strong>
+
+            </div>
+
+            <div class="sc-card">
+
+                <small>Menunggu Refund</small>
+
+                <strong>
+
+                    <?= pbRupiah($totalRefundPending) ?>
+
+                </strong>
+
+            </div>
+
+            <div class="sc-card">
+
+                <small>Refund Berhasil</small>
+
+                <strong>
+
+                    <?= pbRupiah($totalRefundBerhasil) ?>
+
+                </strong>
+
+            </div>
+
+        </section>
+
+        <div class="sc-notice info">
+
+            Staff dapat memproses pengajuan pembatalan.
+
+            Pengembalian dana dan konfirmasi bukti refund
+            dilakukan oleh Admin.
+
+        </div>
+
+        <!-- TAB -->
+
+        <nav class="sc-tabs" aria-label="Filter pembatalan dan refund">
+
+            <?php foreach ($daftarTab as $key => $label): ?>
+
+                <a
+                    class="sc-tab <?= $tab === $key
+                        ? 'active'
+                        : '' ?>"
+
+                    href="?tab=<?= pbEscape($key) ?>"
+
+                    <?= $tab === $key
+                        ? 'aria-current="page"'
+                        : '' ?>
+                >
+
+                    <?= pbEscape($label) ?>
+
+                    (<?= $jumlahTab[$key] ?>)
+
+                </a>
+
+            <?php endforeach; ?>
+
         </nav>
 
-        <section class="sc-panel" aria-label="Data pembatalan dan refund">
+        <section class="sc-panel">
+
+            <!-- FILTER -->
+
             <div class="sc-filters">
+
                 <div>
-                    <label class="sc-label" for="sc-search">
+
+                    <label class="sc-label" for="search">
+
                         Cari data
+
                     </label>
+
                     <input
                         class="sc-input"
                         type="search"
-                        id="sc-search"
+                        id="search"
                         placeholder="Kode pesanan atau nama penyewa"
-                        aria-controls="sc-table"
                     >
+
                 </div>
 
-                <div>
-                    <label class="sc-label" for="sc-filter">
-                        <?= $tab === 'refund'
-                            ? 'Sumber refund'
-                            : 'Status pengajuan' ?>
-                    </label>
+                <?php if ($isRefund): ?>
 
-                    <select class="sc-select" id="sc-filter">
-                        <option value="">Semua</option>
+                    <div>
 
-                        <?php if ($tab === 'refund'): ?>
-                            <?php foreach ($labelSumber as $nilai => $label): ?>
-                                <option value="<?= pbEscape($nilai) ?>">
+                        <label class="sc-label" for="filter">
+
+                            Sumber refund
+
+                        </label>
+
+                        <select class="sc-select" id="filter">
+
+                            <option value="">
+
+                                Semua sumber
+
+                            </option>
+
+                            <?php foreach ($labelSumber as $key => $label): ?>
+
+                                <option value="<?= pbEscape($key) ?>">
+
                                     <?= pbEscape($label) ?>
+
                                 </option>
+
                             <?php endforeach; ?>
-                        <?php elseif ($tab === 'menunggu'): ?>
-                            <option value="pending">Menunggu keputusan</option>
-                        <?php else: ?>
+
+                        </select>
+
+                    </div>
+
+                <?php elseif ($tab === 'riwayat'): ?>
+
+                    <div>
+
+                        <label class="sc-label" for="filter">
+
+                            Keputusan
+
+                        </label>
+
+                        <select class="sc-select" id="filter">
+
+                            <option value="">Semua keputusan</option>
+
                             <option value="approved">Diterima</option>
+
                             <option value="rejected">Ditolak</option>
-                        <?php endif; ?>
-                    </select>
-                </div>
+
+                        </select>
+
+                    </div>
+
+                <?php endif; ?>
+
             </div>
 
             <div class="sc-scroll">
-                <table class="sc-table" id="sc-table">
+
+                <table class="sc-table">
+
                     <thead>
-                    <tr>
-                        <th scope="col">Kode pesanan</th>
-                        <th scope="col">Penyewa</th>
-                        <th scope="col">
-                            <?= $tab === 'refund' ? 'Refund' : 'Diajukan' ?>
-                        </th>
-                        <th scope="col">
-                            <?= $tab === 'refund' ? 'Sumber' : 'Status' ?>
-                        </th>
-                        <th scope="col">
-                            <?= $tab === 'refund'
-                                ? 'Waktu refund'
-                                : 'Pembayaran' ?>
-                        </th>
-                        <th scope="col">Aksi</th>
-                    </tr>
+
+                        <tr>
+
+                            <th>Kode pesanan</th>
+                            <th>Penyewa</th>
+
+                            <?php if ($isRefund): ?>
+
+                                <th>Refund</th>
+                                <th>Sumber</th>
+                                <th>Status / waktu</th>
+
+                            <?php else: ?>
+
+                                <th>Diajukan</th>
+                                <th>Status</th>
+                                <th>Pembayaran</th>
+
+                            <?php endif; ?>
+
+                            <th>Aksi</th>
+
+                        </tr>
+
                     </thead>
 
                     <tbody>
-                    <?php if ($tab !== 'refund'): ?>
-                        <?php foreach ($daftarTampil as $baris): ?>
+
+                    <?php if (!$isRefund): ?>
+
+                        <!-- DATA PENGAJUAN PEMBATALAN -->
+
+                        <?php foreach ($daftarTampil as $item): ?>
+
                             <?php
-                            $id = (int) $baris['id_pengajuan'];
-                            $idReservasi = (int) $baris['id_reservasi'];
-                            $pending = $baris['status_pengajuan'] === 'pending';
-                            $adaPembayaran = $baris['id_pembayaran'] !== null;
+
+                            $id = (int) $item['id_pengajuan'];
+
+                            $idReservasi =
+                                (int) $item['id_reservasi'];
+
+                            $detailId = 'pengajuan-' . $id;
+
+                            $pending =
+                                $item['status_pengajuan'] === 'pending';
+
+                            $sudahBayar =
+                                $item['status_pembayaran'] === 'berhasil';
+
+                            $kelas = match ($item['status_pengajuan']) {
+
+                                'approved' => 'good',
+
+                                'rejected' => 'bad',
+
+                                default => '',
+                            };
+
                             ?>
 
                             <tr
                                 data-row
                                 data-search="<?= pbEscape(
-                                    $baris['kode_booking']
-                                    . ' ' . $baris['nama_kontak']
+                                    $item['kode_booking']
+                                    . ' '
+                                    . $item['nama_kontak']
                                 ) ?>"
+
                                 data-filter="<?= pbEscape(
-                                    $baris['status_pengajuan']
+                                    $item['status_pengajuan']
                                 ) ?>"
+
+                                data-target="<?= $detailId ?>"
                             >
-                                <td>
-                                    <strong><?= pbEscape(
-                                        $baris['kode_booking']
-                                    ) ?></strong>
-                                    <span class="sc-small">
-                                        Pengajuan #<?= $id ?>
-                                    </span>
+
+                                <td class="sc-code">
+
+                                    <?= pbEscape($item['kode_booking']) ?>
+
                                 </td>
 
-                                <td><?= pbEscape($baris['nama_kontak']) ?></td>
+                                <td>
 
-                                <td><?= pbEscape(pbTanggal(
-                                    $baris['diajukan_pada']
-                                )) ?></td>
+                                    <?= pbEscape($item['nama_kontak']) ?>
+
+                                </td>
 
                                 <td>
-                                    <span class="sc-badge <?= pbEscape(
-                                        $baris['status_pengajuan']
-                                    ) ?>">
+
+                                    <?= pbEscape(pbTanggal(
+                                        $item['diajukan_pada']
+                                    )) ?>
+
+                                </td>
+
+                                <td>
+
+                                    <span class="sc-badge <?= $kelas ?>">
+
                                         <?= pbEscape(pbLabelStatus(
-                                            $baris['status_pengajuan']
+                                            $pending
+                                                ? $item['status_reservasi']
+                                                : $item['status_pengajuan']
                                         )) ?>
+
                                     </span>
+
                                 </td>
 
                                 <td>
-                                    <?= $adaPembayaran
-                                        ? pbEscape(pbRupiah($baris['nominal']))
-                                        : 'Belum ada pembayaran' ?>
+
+                                    <?= $sudahBayar
+                                        ? pbRupiah($item['nominal'])
+                                        : 'Belum dibayar' ?>
+
                                 </td>
 
                                 <td>
+
                                     <button
                                         type="button"
-                                        class="sc-button"
-                                        data-detail
-                                        data-label="<?= $pending
-                                            ? 'Detail & keputusan'
-                                            : 'Detail' ?>"
+                                        class="sc-btn"
+                                        data-toggle="<?= $detailId ?>"
                                         aria-expanded="false"
-                                        aria-controls="sc-request-<?= $id ?>"
-                                    ><?= $pending
-                                        ? 'Detail & keputusan'
-                                        : 'Detail' ?></button>
+                                        aria-controls="<?= $detailId ?>"
+                                    >
+                                        Detail
+                                    </button>
+
                                 </td>
+
                             </tr>
+
+                            <!-- DETAIL PENGAJUAN -->
 
                             <tr
                                 class="sc-detail"
-                                id="sc-request-<?= $id ?>"
+                                id="<?= $detailId ?>"
                                 hidden
                             >
+
                                 <td colspan="6">
+
                                     <h2>
-                                        Pengajuan pembatalan
-                                        <?= pbEscape($baris['kode_booking']) ?>
+
+                                        Pengajuan
+
+                                        <?= pbEscape($item['kode_booking']) ?>
+
                                     </h2>
 
                                     <div class="sc-grid">
-                                        <div class="sc-card">
-                                            <dl>
-                                                <dt>Penyewa</dt>
-                                                <dd><?= pbEscape(
-                                                    $baris['nama_kontak']
-                                                ) ?></dd>
 
-                                                <dt>Nomor telepon</dt>
-                                                <dd><?= pbEscape(
-                                                    $baris['telepon_kontak']
-                                                ) ?></dd>
+                                        <div class="sc-fact">
 
-                                                <dt>Status pesanan</dt>
-                                                <dd><?= pbEscape(pbLabelStatus(
-                                                    $baris['status_reservasi']
-                                                )) ?></dd>
-                                            </dl>
+                                            <small>Pesanan dibuat</small>
+
+                                            <?= pbEscape(pbTanggal(
+                                                $item['dibuat_pada']
+                                            )) ?>
+
                                         </div>
 
-                                        <div class="sc-card">
-                                            <dl>
-                                                <dt>Pesanan dibuat</dt>
-                                                <dd><?= pbEscape(pbTanggal(
-                                                    $baris['dibuat_pada']
-                                                )) ?></dd>
+                                        <div class="sc-fact">
 
-                                                <dt>Pembatalan diajukan</dt>
-                                                <dd><?= pbEscape(pbTanggal(
-                                                    $baris['diajukan_pada']
-                                                )) ?></dd>
+                                            <small>Pembatalan diajukan</small>
 
-                                                <dt>Masa sewa</dt>
-                                                <dd>
-                                                    <?= pbEscape(
-                                                        (new DateTimeImmutable(
-                                                            $baris['tanggal_mulai']
-                                                        ))->format('d/m/Y')
-                                                    ) ?>
-                                                    –
-                                                    <?= pbEscape(
-                                                        (new DateTimeImmutable(
-                                                            $baris['tanggal_akhir']
-                                                        ))->format('d/m/Y')
-                                                    ) ?>
-                                                </dd>
-                                            </dl>
+                                            <?= pbEscape(pbTanggal(
+                                                $item['diajukan_pada']
+                                            )) ?>
+
                                         </div>
 
-                                        <div class="sc-card">
-                                            <dl>
-                                                <dt>Pembayaran tercatat</dt>
-                                                <dd><?= $adaPembayaran
-                                                    ? pbEscape(pbRupiah(
-                                                        $baris['nominal']
-                                                    ))
-                                                    : 'Belum ada pembayaran' ?></dd>
+                                        <div class="sc-fact">
 
-                                                <dt>Diproses oleh</dt>
-                                                <dd><?= pbEscape(
-                                                    $baris['nama_petugas'] ?? '—'
-                                                ) ?></dd>
+                                            <small>Selisih pengajuan</small>
 
-                                                <dt>Waktu keputusan</dt>
-                                                <dd><?= pbEscape(pbTanggal(
-                                                    $baris['diproses_pada']
-                                                )) ?></dd>
-                                            </dl>
+                                            <?php if ($item['selisih_detik'] >= 0): ?>
+
+                                                <?= intdiv(
+                                                    $item['selisih_detik'],
+                                                    60
+                                                ) ?>
+
+                                                menit
+
+                                                <?= $item['selisih_detik'] % 60 ?>
+
+                                                detik
+
+                                            <?php else: ?>
+
+                                                Waktu tidak valid
+
+                                            <?php endif; ?>
+
                                         </div>
+
+                                        <div class="sc-fact">
+
+                                            <small>Kontak penyewa</small>
+
+                                            <?= pbEscape(
+                                                $item['telepon_kontak']
+                                            ) ?>
+
+                                        </div>
+
+                                        <div class="sc-fact">
+
+                                            <small>Periode sewa</small>
+
+                                            <?= pbEscape(
+                                                date(
+                                                    'd/m/Y',
+                                                    strtotime($item['tanggal_mulai'])
+                                                )
+                                            ) ?>
+
+                                            –
+
+                                            <?= pbEscape(
+                                                date(
+                                                    'd/m/Y',
+                                                    strtotime($item['tanggal_akhir'])
+                                                )
+                                            ) ?>
+
+                                        </div>
+
+                                        <div class="sc-fact">
+
+                                            <small>Status reservasi</small>
+
+                                            <?= pbEscape(pbLabelStatus(
+                                                $item['status_reservasi']
+                                            )) ?>
+
+                                        </div>
+
                                     </div>
 
                                     <h3>Alasan penyewa</h3>
+
                                     <div class="sc-note"><?= pbEscape(
-                                        $baris['alasan_user']
+                                        $item['alasan_user']
                                     ) ?></div>
 
-                                    <h3>Item pesanan</h3>
+                                    <h3>Isi pesanan</h3>
+
                                     <ul class="sc-items">
+
                                         <?php foreach (
                                             $itemPerPesanan[$idReservasi] ?? []
-                                            as $item
+                                            as $barang
                                         ): ?>
+
                                             <li>
+
                                                 <?= pbEscape(
-                                                    $item['nama_item_saat_pesan']
+                                                    $barang['nama_item_saat_pesan']
                                                 ) ?>
-                                                × <?= (int) $item['jumlah'] ?>
-                                                ·
-                                                <?= pbEscape(pbRupiah(
-                                                    $item['subtotal']
-                                                )) ?>
+
+                                                × <?= (int) $barang['jumlah'] ?>
+
+                                                · <?= pbRupiah(
+                                                    $barang['subtotal']
+                                                ) ?>
+
                                             </li>
+
                                         <?php endforeach; ?>
+
                                     </ul>
 
                                     <?php if ($pending): ?>
-                                        <?php if (!$baris['boleh_terima']): ?>
+
+                                        <?php if (!$item['boleh_terima']): ?>
+
                                             <div class="sc-notice">
+
                                                 <strong>
                                                     Pengajuan belum dapat diterima:
                                                 </strong>
+
                                                 <ul>
-                                                    <?php foreach ($baris['kendala'] as $kendala): ?>
-                                                        <li><?= pbEscape($kendala) ?></li>
+
+                                                    <?php foreach ($item['kendala'] as $kendala): ?>
+
+                                                        <li>
+
+                                                            <?= pbEscape($kendala) ?>
+
+                                                        </li>
+
                                                     <?php endforeach; ?>
+
                                                 </ul>
+
                                             </div>
+
+                                        <?php elseif ($sudahBayar): ?>
+
+                                            <div class="sc-notice info">
+
+                                                Jika diterima, alokasi unit
+                                                akan dilepas dan refund sebesar
+
+                                                <strong>
+
+                                                    <?= pbRupiah($item['nominal']) ?>
+
+                                                </strong>
+
+                                                akan masuk antrean refund Admin.
+
+                                            </div>
+
                                         <?php else: ?>
-                                            <div class="sc-notice">
-                                                <?php if ($adaPembayaran): ?>
-                                                    Jika diterima, pesanan dibatalkan,
-                                                    alokasi unit dilepas, dan refund penuh
-                                                    <strong><?= pbEscape(pbRupiah(
-                                                        $baris['nominal']
-                                                    )) ?></strong>
-                                                    dicatat.
-                                                <?php else: ?>
-                                                    Jika diterima, pesanan dibatalkan
-                                                    dan alokasi unit dilepas.
-                                                    Tidak ada refund karena belum
-                                                    ada pembayaran.
-                                                <?php endif; ?>
+
+                                            <div class="sc-notice info">
+
+                                                Tidak ada refund karena belum
+                                                terdapat pembayaran berhasil.
+
                                             </div>
+
                                         <?php endif; ?>
+
+                                        <!-- FORM KEPUTUSAN -->
 
                                         <form
                                             class="sc-form"
                                             action="proses.php"
-                                            method="post"
+                                            method="POST"
                                             data-decision-form
+
                                             data-kode="<?= pbEscape(
-                                                $baris['kode_booking']
+                                                $item['kode_booking']
                                             ) ?>"
+
                                             data-refund="<?= pbEscape(
-                                                $adaPembayaran
-                                                    ? pbRupiah($baris['nominal'])
-                                                    : 'Tidak ada pembayaran'
+                                                $sudahBayar
+                                                    ? pbRupiah($item['nominal'])
+                                                    : 'Tidak ada refund'
                                             ) ?>"
                                         >
+
                                             <input
                                                 type="hidden"
                                                 name="csrf_token"
@@ -894,356 +1354,671 @@ $daftarTampil = $tab === 'menunggu' ? $menunggu : $riwayat;
                                             >
 
                                             <div class="sc-form-grid">
+
                                                 <div>
+
                                                     <label
                                                         class="sc-label"
-                                                        for="sc-action-<?= $id ?>"
-                                                    >Keputusan</label>
+                                                        for="aksi-<?= $id ?>"
+                                                    >
+                                                        Keputusan
+                                                    </label>
 
                                                     <select
                                                         class="sc-select"
-                                                        id="sc-action-<?= $id ?>"
                                                         name="aksi"
-                                                        data-action
+                                                        id="aksi-<?= $id ?>"
                                                         required
                                                     >
+
                                                         <option value="">
+
                                                             Pilih keputusan
+
                                                         </option>
 
-                                                        <?php if ($baris['boleh_terima']): ?>
+                                                        <?php if ($item['boleh_terima']): ?>
+
                                                             <option value="terima">
+
                                                                 Terima pembatalan
+
                                                             </option>
+
                                                         <?php endif; ?>
 
                                                         <option value="tolak">
+
                                                             Tolak pengajuan
+
                                                         </option>
+
                                                     </select>
+
                                                 </div>
 
                                                 <div>
+
                                                     <label
                                                         class="sc-label"
-                                                        for="sc-note-<?= $id ?>"
-                                                    >Catatan keputusan</label>
+                                                        for="catatan-<?= $id ?>"
+                                                    >
+                                                        Catatan keputusan
+                                                    </label>
 
                                                     <textarea
                                                         class="sc-textarea"
-                                                        id="sc-note-<?= $id ?>"
                                                         name="catatan"
+                                                        id="catatan-<?= $id ?>"
                                                         maxlength="1000"
                                                         placeholder="Wajib diisi jika menolak pengajuan"
-                                                        data-note
                                                     ></textarea>
+
                                                 </div>
+
                                             </div>
 
-                                            <div class="sc-form-actions">
+                                            <div class="sc-actions">
+
                                                 <button
-                                                    class="sc-button primary"
+                                                    class="sc-btn primary"
                                                     type="submit"
-                                                    data-submit
                                                     disabled
-                                                >Simpan keputusan</button>
+                                                >
+
+                                                    Simpan keputusan
+
+                                                </button>
+
                                             </div>
+
                                         </form>
+
                                     <?php else: ?>
+
+                                        <div class="sc-grid">
+
+                                            <div class="sc-fact">
+
+                                                <small>Diproses oleh</small>
+
+                                                <?= pbEscape(
+                                                    $item['nama_petugas'] ?? '—'
+                                                ) ?>
+
+                                            </div>
+
+                                            <div class="sc-fact">
+
+                                                <small>Waktu keputusan</small>
+
+                                                <?= pbEscape(pbTanggal(
+                                                    $item['diproses_pada']
+                                                )) ?>
+
+                                            </div>
+
+                                        </div>
+
                                         <h3>Catatan keputusan</h3>
+
                                         <div class="sc-note"><?= pbEscape(
-                                            $baris['catatan_staff'] ?? '—'
+                                            $item['catatan_staff'] ?: '—'
                                         ) ?></div>
+
                                     <?php endif; ?>
+
                                 </td>
+
                             </tr>
+
                         <?php endforeach; ?>
 
                     <?php else: ?>
-                        <?php foreach ($daftarRefund as $refund): ?>
-                            <?php $id = (int) $refund['id_refund']; ?>
+
+                        <!-- DATA REFUND -->
+
+                        <?php foreach ($daftarTampil as $refund): ?>
+
+                            <?php
+
+                            $id = (int) $refund['id_refund'];
+
+                            $detailId = 'refund-' . $id;
+
+                            $status = $refund['status_refund'];
+
+                            [$label, $kelas] = match ($status) {
+
+                                'berhasil' => ['Berhasil', 'good'],
+
+                                'ditolak' => ['Ditolak', 'bad'],
+
+                                default => ['Menunggu refund', ''],
+                            };
+
+                            ?>
 
                             <tr
                                 data-row
+
                                 data-search="<?= pbEscape(
                                     $refund['kode_booking']
-                                    . ' ' . $refund['nama_kontak']
+                                    . ' '
+                                    . $refund['nama_kontak']
                                 ) ?>"
+
                                 data-filter="<?= pbEscape(
                                     $refund['sumber_refund']
                                 ) ?>"
+
+                                data-target="<?= $detailId ?>"
                             >
-                                <td>
-                                    <strong><?= pbEscape(
+
+                                <td class="sc-code">
+
+                                    <?= pbEscape(
                                         $refund['kode_booking']
-                                    ) ?></strong>
+                                    ) ?>
+
                                 </td>
-
-                                <td><?= pbEscape(
-                                    $refund['nama_kontak']
-                                ) ?></td>
-
-                                <td><?= pbEscape(pbRupiah(
-                                    $refund['nominal_refund']
-                                )) ?></td>
-
-                                <td><?= pbEscape(
-                                    $labelSumber[$refund['sumber_refund']]
-                                    ?? $refund['sumber_refund']
-                                ) ?></td>
-
-                                <td><?= pbEscape(pbTanggal(
-                                    $refund['diproses_pada']
-                                )) ?></td>
 
                                 <td>
-                                    <button
-                                        class="sc-button"
-                                        type="button"
-                                        data-detail
-                                        data-label="Detail"
-                                        aria-expanded="false"
-                                        aria-controls="sc-refund-<?= $id ?>"
-                                    >Detail</button>
+
+                                    <?= pbEscape(
+                                        $refund['nama_kontak']
+                                    ) ?>
+
                                 </td>
+
+                                <td>
+
+                                    <?= pbRupiah(
+                                        $refund['nominal_refund']
+                                    ) ?>
+
+                                </td>
+
+                                <td>
+
+                                    <?= pbEscape(
+                                        $labelSumber[$refund['sumber_refund']]
+                                        ?? $refund['sumber_refund']
+                                    ) ?>
+
+                                </td>
+
+                                <td>
+
+                                    <span class="sc-badge <?= $kelas ?>">
+
+                                        <?= pbEscape($label) ?>
+
+                                    </span>
+
+                                    <small class="sc-muted">
+
+                                        <?= pbEscape(pbTanggal(
+                                            $refund['diselesaikan_pada']
+                                            ?? $refund['diproses_pada']
+                                        )) ?>
+
+                                    </small>
+
+                                </td>
+
+                                <td>
+
+                                    <button
+                                        class="sc-btn"
+                                        type="button"
+                                        data-toggle="<?= $detailId ?>"
+                                        aria-expanded="false"
+                                        aria-controls="<?= $detailId ?>"
+                                    >
+
+                                        Detail
+
+                                    </button>
+
+                                </td>
+
                             </tr>
+
+                            <!-- DETAIL REFUND -->
 
                             <tr
                                 class="sc-detail"
-                                id="sc-refund-<?= $id ?>"
+                                id="<?= $detailId ?>"
                                 hidden
                             >
+
                                 <td colspan="6">
+
                                     <h2>
+
                                         Refund
-                                        <?= pbEscape($refund['kode_booking']) ?>
+
+                                        <?= pbEscape(
+                                            $refund['kode_booking']
+                                        ) ?>
+
                                     </h2>
 
                                     <div class="sc-grid">
-                                        <div class="sc-card">
-                                            <span class="sc-small">
-                                                Pembayaran awal
-                                            </span>
-                                            <strong><?= pbEscape(pbRupiah(
-                                                $refund['nominal_pembayaran']
-                                            )) ?></strong>
+
+                                        <div class="sc-fact">
+
+                                            <small>Pembayaran awal</small>
+
+                                            <strong>
+
+                                                <?= pbRupiah(
+                                                    $refund['nominal_pembayaran']
+                                                ) ?>
+
+                                            </strong>
+
                                         </div>
 
-                                        <div class="sc-card">
-                                            <span class="sc-small">
-                                                Nominal refund
-                                            </span>
-                                            <strong><?= pbEscape(pbRupiah(
-                                                $refund['nominal_refund']
-                                            )) ?></strong>
+                                        <div class="sc-fact">
+
+                                            <small>Nominal refund</small>
+
+                                            <strong>
+
+                                                <?= pbRupiah(
+                                                    $refund['nominal_refund']
+                                                ) ?>
+
+                                            </strong>
+
                                         </div>
 
-                                        <div class="sc-card">
-                                            <span class="sc-small">
-                                                Diproses oleh
-                                            </span>
-                                            <strong><?= pbEscape(
-                                                $refund['nama_petugas']
-                                                ?? 'Nama petugas tidak tersedia'
-                                            ) ?></strong>
+                                        <div class="sc-fact">
+
+                                            <small>Dicatat oleh</small>
+
+                                            <?= pbEscape(
+                                                $refund['nama_petugas'] ?? '—'
+                                            ) ?>
+
                                         </div>
+
                                     </div>
 
                                     <h3>Catatan refund</h3>
+
                                     <div class="sc-note"><?= pbEscape(
-                                        $refund['catatan_administrasi'] ?? '—'
+                                        $refund['catatan_administrasi'] ?: '—'
                                     ) ?></div>
+
+                                    <?php if ($status === 'diproses'): ?>
+
+                                        <div
+                                            class="sc-notice"
+                                            style="margin-top:18px"
+                                        >
+
+                                            <strong>Menunggu konfirmasi Admin</strong>
+
+                                            <br>
+
+                                            Refund telah tercatat, tetapi
+                                            pengembalian dana belum dikonfirmasi.
+
+                                            Staff tidak memiliki akses untuk
+                                            menyelesaikan refund.
+
+                                        </div>
+
+                                    <?php else: ?>
+
+                                        <div
+                                            class="sc-grid"
+                                            style="margin-top:18px"
+                                        >
+
+                                            <div class="sc-fact">
+
+                                                <small>Status refund</small>
+
+                                                <span class="sc-badge <?= $kelas ?>">
+
+                                                    <?= pbEscape($label) ?>
+
+                                                </span>
+
+                                            </div>
+
+                                            <div class="sc-fact">
+
+                                                <small>Waktu penyelesaian</small>
+
+                                                <?= pbEscape(pbTanggal(
+                                                    $refund['diselesaikan_pada']
+                                                )) ?>
+
+                                            </div>
+
+                                            <div class="sc-fact">
+
+                                                <small>Dikonfirmasi oleh</small>
+
+                                                <?= pbEscape(
+                                                    $refund['nama_konfirmasi'] ?? '—'
+                                                ) ?>
+
+                                            </div>
+
+                                        </div>
+
+                                        <h3>Catatan konfirmasi</h3>
+
+                                        <div class="sc-note"><?= pbEscape(
+                                            $refund['catatan_konfirmasi'] ?: '—'
+                                        ) ?></div>
+
+                                    <?php endif; ?>
+
                                 </td>
+
                             </tr>
+
                         <?php endforeach; ?>
+
                     <?php endif; ?>
 
-                    <?php
-                    $jumlahBaris = $tab === 'refund'
-                        ? count($daftarRefund)
-                        : count($daftarTampil);
-                    ?>
+                    <tr id="empty-row" <?= $daftarTampil ? 'hidden' : '' ?>>
 
-                    <?php if ($jumlahBaris === 0): ?>
-                        <tr>
-                            <td colspan="6" class="sc-empty">
-                                Belum ada data pada tab ini.
-                            </td>
-                        </tr>
-                    <?php else: ?>
-                        <tr id="sc-empty-search" hidden>
-                            <td colspan="6" class="sc-empty">
-                                Tidak ada data yang sesuai
-                                dengan pencarian dan filter.
-                            </td>
-                        </tr>
-                    <?php endif; ?>
+                        <td colspan="6" class="sc-empty">
+
+                            Tidak ada data yang sesuai pada tab ini.
+
+                        </td>
+
+                    </tr>
+
                     </tbody>
+
                 </table>
+
             </div>
+
         </section>
+
     <?php endif; ?>
+
 </main>
 
-<?php require $root . '/includes/staff/footer.php'; ?>
+<!-- MODAL KONFIRMASI KEPUTUSAN -->
+
+<dialog
+    class="sc-modal"
+    id="decisionModal"
+    aria-labelledby="modalTitle"
+>
+
+    <h2 id="modalTitle">Konfirmasi keputusan</h2>
+
+    <p id="modalMessage"></p>
+
+    <p
+        class="sc-modal-amount"
+        id="modalAmount"
+    ></p>
+
+    <div class="sc-actions">
+
+        <button
+            class="sc-btn"
+            type="button"
+            id="modalClose"
+            autofocus
+        >
+
+            Batal
+
+        </button>
+
+        <button
+            class="sc-btn primary"
+            type="button"
+            id="modalConfirm"
+        >
+
+            Ya, lanjutkan
+
+        </button>
+
+    </div>
+
+</dialog>
 
 <script>
+
 (() => {
-    const pencarian = document.getElementById('sc-search');
-    const pilihanFilter = document.getElementById('sc-filter');
-    const kosong = document.getElementById('sc-empty-search');
-    const daftarBaris = [
-        ...document.querySelectorAll('[data-row]')
-    ];
 
-    const normalisasi = (teks) => teks
-        .normalize('NFKC')
-        .toLocaleLowerCase('id-ID')
-        .trim();
+    // ======================================
+    // PENCARIAN DAN FILTER
+    // ======================================
 
-    const tutupDetail = (baris) => {
-        const tombol = baris.querySelector('[data-detail]');
+    const search = document.getElementById('search');
 
-        if (!tombol) return;
+    const filter = document.getElementById('filter');
 
-        const detail = document.getElementById(
-            tombol.getAttribute('aria-controls')
-        );
+    const rows = document.querySelectorAll('[data-row]');
 
-        if (!detail) return;
+    const empty = document.getElementById('empty-row');
 
-        detail.hidden = true;
-        tombol.setAttribute('aria-expanded', 'false');
-        tombol.textContent = tombol.dataset.label;
-    };
+    function saring() {
 
-    const terapkanFilter = () => {
-        if (!pencarian || !pilihanFilter) return;
+        const kata = (search?.value || '')
+            .trim()
+            .toLowerCase();
 
-        const kataKunci = normalisasi(pencarian.value);
-        const filter = pilihanFilter.value;
-        let jumlahCocok = 0;
+        const nilai = filter?.value || '';
 
-        for (const baris of daftarBaris) {
-            const cocokKata = normalisasi(
-                baris.dataset.search || ''
-            ).includes(kataKunci);
+        let jumlah = 0;
+
+        rows.forEach(row => {
+
+            const cocokKata = row.dataset.search
+                .toLowerCase()
+                .includes(kata);
 
             const cocokFilter =
-                filter === ''
-                || baris.dataset.filter === filter;
+                nilai === ''
+                || row.dataset.filter === nilai;
 
             const tampil = cocokKata && cocokFilter;
 
-            baris.hidden = !tampil;
+            row.hidden = !tampil;
 
-            if (tampil) {
-                jumlahCocok++;
-            } else {
-                tutupDetail(baris);
-            }
-        }
-
-        if (kosong) {
-            kosong.hidden = jumlahCocok > 0;
-        }
-    };
-
-    pencarian?.addEventListener('input', terapkanFilter);
-    pilihanFilter?.addEventListener('change', terapkanFilter);
-
-    for (const baris of daftarBaris) {
-        const tombol = baris.querySelector('[data-detail]');
-
-        tombol?.addEventListener('click', () => {
             const detail = document.getElementById(
-                tombol.getAttribute('aria-controls')
+                row.dataset.target
             );
 
-            if (!detail) return;
+            const tombol = row.querySelector('[data-toggle]');
 
-            const buka =
-                tombol.getAttribute('aria-expanded') !== 'true';
+            detail.hidden =
+                !tampil
+                || tombol.getAttribute('aria-expanded') !== 'true';
 
-            detail.hidden = !buka;
-            tombol.setAttribute('aria-expanded', String(buka));
-            tombol.textContent = buka
-                ? 'Tutup detail'
-                : tombol.dataset.label;
-        });
-    }
+            if (tampil) jumlah++;
 
-    for (const form of document.querySelectorAll('[data-decision-form]')) {
-        const aksi = form.querySelector('[data-action]');
-        const catatan = form.querySelector('[data-note]');
-        const tombol = form.querySelector('[data-submit]');
-
-        const perbaruiForm = () => {
-            const menolak = aksi.value === 'tolak';
-
-            catatan.required = menolak;
-
-            catatan.setCustomValidity(
-                menolak && catatan.value.trim() === ''
-                    ? 'Alasan penolakan wajib diisi.'
-                    : ''
-            );
-
-            if (form.dataset.sending !== 'true') {
-                tombol.disabled = aksi.value === '';
-
-                tombol.textContent = aksi.value === 'terima'
-                    ? 'Terima pembatalan'
-                    : aksi.value === 'tolak'
-                        ? 'Tolak pengajuan'
-                        : 'Simpan keputusan';
-            }
-        };
-
-        aksi.addEventListener('change', perbaruiForm);
-        catatan.addEventListener('input', perbaruiForm);
-
-        form.addEventListener('submit', (event) => {
-            if (form.dataset.sending === 'true') {
-                event.preventDefault();
-                return;
-            }
-
-            perbaruiForm();
-
-            if (!form.reportValidity()) {
-                event.preventDefault();
-                return;
-            }
-
-            const pesan = aksi.value === 'terima'
-                ? `Terima pembatalan pesanan ${form.dataset.kode}?\n\n`
-                  + 'Pesanan akan dibatalkan dan alokasi unit dilepas.\n'
-                  + `Refund: ${form.dataset.refund}.`
-                : `Tolak pengajuan pembatalan ${form.dataset.kode}?\n\n`
-                  + 'Status pesanan dan alokasi unit tetap dipertahankan.';
-
-            if (!window.confirm(pesan)) {
-                event.preventDefault();
-                return;
-            }
-
-            form.dataset.sending = 'true';
-            tombol.disabled = true;
-            tombol.textContent = 'Menyimpan…';
         });
 
-        perbaruiForm();
-    }
-
-    window.addEventListener('pageshow', (event) => {
-        if (event.persisted) {
-            window.location.reload();
+        if (empty) {
+            empty.hidden = jumlah > 0;
         }
+    }
+
+    search?.addEventListener('input', saring);
+
+    filter?.addEventListener('change', saring);
+
+    // ======================================
+    // BUKA DAN TUTUP DETAIL
+    // ======================================
+
+    document.querySelectorAll('[data-toggle]')
+        .forEach(button => {
+
+            button.addEventListener('click', () => {
+
+                const detail = document.getElementById(
+                    button.dataset.toggle
+                );
+
+                const terbuka =
+                    button.getAttribute('aria-expanded') === 'true';
+
+                button.setAttribute(
+                    'aria-expanded',
+                    terbuka ? 'false' : 'true'
+                );
+
+                detail.hidden = terbuka;
+
+                button.textContent = terbuka
+                    ? 'Detail'
+                    : 'Tutup detail';
+
+            });
+
+        });
+
+    // ======================================
+    // FORM KEPUTUSAN
+    // ======================================
+
+    const modal = document.getElementById('decisionModal');
+
+    const modalTitle = document.getElementById('modalTitle');
+
+    const modalMessage = document.getElementById('modalMessage');
+
+    const modalAmount = document.getElementById('modalAmount');
+
+    const modalClose = document.getElementById('modalClose');
+
+    const modalConfirm = document.getElementById('modalConfirm');
+
+    let formAktif = null;
+
+    document.querySelectorAll('[data-decision-form]')
+        .forEach(form => {
+
+            const aksi = form.querySelector('[name="aksi"]');
+
+            const catatan = form.querySelector('[name="catatan"]');
+
+            const submit = form.querySelector('[type="submit"]');
+
+            function update() {
+
+                catatan.required = aksi.value === 'tolak';
+
+                submit.disabled =
+                    aksi.value === ''
+                    || (
+                        aksi.value === 'tolak'
+                        && catatan.value.trim() === ''
+                    );
+            }
+
+            aksi.addEventListener('change', update);
+
+            catatan.addEventListener('input', update);
+
+            update();
+
+            form.addEventListener('submit', event => {
+
+                event.preventDefault();
+
+                if (aksi.value === '') return;
+
+                if (
+                    aksi.value === 'tolak'
+                    && catatan.value.trim() === ''
+                ) {
+                    catatan.focus();
+                    return;
+                }
+
+                formAktif = form;
+
+                if (aksi.value === 'terima') {
+
+                    modalTitle.textContent =
+                        'Konfirmasi pembatalan';
+
+                    modalMessage.textContent =
+                        `Terima pembatalan ${form.dataset.kode}? `
+                        + 'Alokasi unit akan dilepas. '
+                        + 'Jika sudah dibayar, refund akan '
+                        + 'menunggu konfirmasi Admin.';
+
+                    modalAmount.textContent =
+                        form.dataset.refund;
+
+                    modalConfirm.textContent =
+                        'Ya, terima pembatalan';
+
+                } else {
+
+                    modalTitle.textContent =
+                        'Tolak pengajuan?';
+
+                    modalMessage.textContent =
+                        `Tolak pengajuan ${form.dataset.kode}? `
+                        + 'Reservasi tidak akan dibatalkan.';
+
+                    modalAmount.textContent = '';
+
+                    modalConfirm.textContent =
+                        'Ya, tolak pengajuan';
+                }
+
+                modal.showModal();
+
+            });
+
+        });
+
+    modalClose.addEventListener('click', () => {
+
+        modal.close();
+
     });
 
-    terapkanFilter();
+    modal.addEventListener('close', () => {
+
+        formAktif = null;
+
+    });
+
+    modalConfirm.addEventListener('click', () => {
+
+        if (!formAktif) return;
+
+        modalConfirm.disabled = true;
+
+        modalClose.disabled = true;
+
+        modalConfirm.textContent = 'Memproses...';
+
+        formAktif.submit();
+
+    });
+
 })();
+
 </script>
+
+<?php require $root . '/includes/staff/footer.php'; ?>
+
 </body>
 </html>

@@ -887,7 +887,7 @@ $kartu = [
 
         <a
             class="sd-refund"
-            href="penyewaan/pembatalan/index.php?tab=refund"
+            href="penyewaan/pembatalan/index.php?tab=refund_pending"
         >
 
             <span class="sd-icon">
