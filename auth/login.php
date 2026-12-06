@@ -3,17 +3,37 @@ declare(strict_types=1);
 
 require_once dirname(__DIR__) . '/includes/akses.php';
 
-if (isset($_SESSION['pengguna'])) {
-    $pengguna = wajibRole($koneksi, ['admin', 'staff', 'user']);
+// Ambil dan validasi redirect dari URL.
+$redirectUser = redirectUserAman($_GET['redirect'] ?? null);
 
-    header('Location: ' . tujuanSetelahLogin($pengguna['role']));
+// Jika pengguna sudah login, arahkan sesuai role.
+if (isset($_SESSION['pengguna'])) {
+    $pengguna = wajibRole(
+        $koneksi,
+        ['admin', 'staff', 'user']
+    );
+
+    if (
+        $pengguna['role'] === 'user' &&
+        $redirectUser !== null
+    ) {
+        header('Location: ../' . $redirectUser);
+    } else {
+        header(
+            'Location: ' .
+            tujuanSetelahLogin($pengguna['role'])
+        );
+    }
+
     exit;
 }
 
+// Token keamanan form.
 $_SESSION['auth_token'] ??= bin2hex(random_bytes(32));
 
 $email = '';
 $error = '';
+
 $baruDaftar = !empty($_SESSION['baru_daftar']);
 unset($_SESSION['baru_daftar']);
 
@@ -22,9 +42,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $emailInput = $_POST['email'] ?? '';
     $password = $_POST['password'] ?? '';
 
-    $email = is_string($emailInput) ? trim($emailInput) : '';
+    // Ambil redirect dari form POST.
+    $redirectUser = redirectUserAman(
+        $_POST['redirect'] ?? null
+    );
 
-    if (!is_string($token) || !hash_equals($_SESSION['auth_token'], $token)) {
+    $email = is_string($emailInput)
+        ? trim($emailInput)
+        : '';
+
+    if (
+        !is_string($token) ||
+        !hash_equals($_SESSION['auth_token'], $token)
+    ) {
         $error = 'Form sudah kedaluwarsa. Silakan coba masuk kembali.';
     } elseif (
         !filter_var($email, FILTER_VALIDATE_EMAIL) ||
@@ -41,10 +71,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $stmt->bind_param('s', $email);
         $stmt->execute();
+
         $pengguna = $stmt->get_result()->fetch_assoc();
         $stmt->close();
 
-        if ($pengguna && password_verify($password, $pengguna['password_hash'])) {
+        if (
+            $pengguna &&
+            password_verify(
+                $password,
+                $pengguna['password_hash']
+            )
+        ) {
+            // Perbarui session ID setelah login berhasil.
             session_regenerate_id(true);
 
             $_SESSION['pengguna'] = [
@@ -54,9 +92,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'role'        => $pengguna['role'],
             ];
 
-            $_SESSION['auth_token'] = bin2hex(random_bytes(32));
+            // Buat token baru setelah login.
+            $_SESSION['auth_token'] = bin2hex(
+                random_bytes(32)
+            );
 
-            header('Location: ' . tujuanSetelahLogin($pengguna['role']), true, 303);
+            // User boleh kembali ke halaman reservasi.
+            if (
+                $pengguna['role'] === 'user' &&
+                $redirectUser !== null
+            ) {
+                header(
+                    'Location: ../' . $redirectUser,
+                    true,
+                    303
+                );
+            } else {
+                // Admin dan Staff tetap ke dashboard masing-masing.
+                header(
+                    'Location: ' .
+                    tujuanSetelahLogin($pengguna['role']),
+                    true,
+                    303
+                );
+            }
+
             exit;
         }
 
@@ -66,8 +126,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 function teksLogin(string $nilai): string
 {
-    return htmlspecialchars($nilai, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    return htmlspecialchars(
+        $nilai,
+        ENT_QUOTES | ENT_SUBSTITUTE,
+        'UTF-8'
+    );
 }
+
 ?>
 <!doctype html>
 <html lang="id">
@@ -416,6 +481,14 @@ function teksLogin(string $nilai): string
                     name="token"
                     value="<?= teksLogin($_SESSION['auth_token']) ?>"
                 >
+
+                <?php if ($redirectUser !== null): ?>
+                <input
+                    type="hidden"
+                    name="redirect"
+                    value="<?= teksLogin($redirectUser) ?>"
+                >
+            <?php endif; ?>
 
                 <div class="field">
                     <label for="email">Email</label>
