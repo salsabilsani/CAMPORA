@@ -15,6 +15,7 @@ $role = $user['role'] ?? '';
 
 $items = [];
 $categories = [];
+
 $stokAlat = [];
 $stokPaket = [];
 
@@ -22,6 +23,7 @@ $stokTersedia = false;
 $error = '';
 
 $flashKeranjang = $_SESSION['flash_keranjang'] ?? null;
+
 unset($_SESSION['flash_keranjang']);
 
 // ==================================================
@@ -54,20 +56,26 @@ function camporaGearIcon(array $item): string
     }
 
     $name = strtolower(
-        $item['kategori'] . ' ' . $item['nama']
+        $item['nama'] . ' ' . $item['kategori']
     );
 
     foreach ([
         'tenda'      => '⛺',
+        'sleeping'   => '🛏️',
         'matras'     => '🛏️',
-        'tidur'      => '🛏️',
+        'hammock'    => '🛏️',
+        'headlamp'   => '🔦',
         'lamp'       => '🏮',
+        'kompor'     => '🍳',
+        'nesting'    => '🍳',
+        'carrier'    => '🎒',
+        'flysheet'   => '⛺',
+        'kursi'      => '🪑',
+        'meja'       => '🪑',
+        'trekking'   => '🥾',
+        'tidur'      => '🛏️',
         'penerangan' => '🏮',
         'masak'      => '🍳',
-        'kompor'     => '🍳',
-        'tas'        => '🎒',
-        'carrier'    => '🎒',
-        'kursi'      => '🪑',
     ] as $keyword => $icon) {
 
         if (str_contains($name, $keyword)) {
@@ -76,6 +84,48 @@ function camporaGearIcon(array $item): string
     }
 
     return '🎒';
+}
+
+// ==================================================
+// FOTO PRODUK
+// ==================================================
+
+function camporaFotoProduk(
+    array $item,
+    string $root,
+    string $base
+): string {
+
+    if (empty($item['foto'])) {
+        return '';
+    }
+
+    $filename = basename(
+        str_replace('\\', '/', (string) $item['foto'])
+    );
+
+    if (!preg_match(
+        '/^[a-zA-Z0-9_.-]+\.(jpg|jpeg|png|webp)$/i',
+        $filename
+    )) {
+        return '';
+    }
+
+    $folder = $item['jenis_reservasi'] === 'paket'
+        ? 'paket'
+        : 'alat';
+
+    $path = '/assets/imag/' . $folder . '/' . $filename;
+
+    if (!is_file($root . $path)) {
+        return '';
+    }
+
+    return $base
+        . '/assets/imag/'
+        . $folder
+        . '/'
+        . rawurlencode($filename);
 }
 
 // ==================================================
@@ -91,6 +141,7 @@ try {
             a.nama_alat AS nama,
             a.deskripsi,
             a.tarif_harian AS tarif,
+            a.foto,
             k.nama_kategori AS kategori,
             'Alat satuan' AS jenis,
             'alat' AS jenis_reservasi
@@ -109,6 +160,7 @@ try {
             p.nama_paket AS nama,
             p.deskripsi,
             p.tarif_harian AS tarif,
+            p.foto,
             'Paket' AS kategori,
             'Paket' AS jenis,
             'paket' AS jenis_reservasi
@@ -126,7 +178,6 @@ try {
         $items[] = $row;
 
         if ($row['jenis_reservasi'] === 'alat') {
-
             $categories[] = $row['kategori'];
         }
     }
@@ -139,7 +190,9 @@ try {
 
 } catch (mysqli_sql_exception $e) {
 
-    error_log($e->getMessage());
+    error_log(
+        'CAMPORA katalog: ' . $e->getMessage()
+    );
 
     $error = 'Katalog belum dapat ditampilkan.';
 }
@@ -178,6 +231,7 @@ try {
                 AND au.dilepas_pada IS NULL
 
                 AND r.status_reservasi IN (
+                    'menunggu_pembayaran',
                     'menunggu_persetujuan',
                     'confirmed',
                     'diambil',
@@ -187,6 +241,7 @@ try {
                 AND r.tanggal_mulai <= ?
 
                 AND r.tanggal_akhir >= ?
+
           )
 
         GROUP BY ua.id_alat
@@ -213,13 +268,12 @@ try {
     $stmt->close();
 
     // ==============================================
-    // RESERVASI AKTIF YANG BELUM MEMILIKI ALOKASI
+    // RESERVASI AKTIF TANPA ALOKASI LENGKAP
     // ==============================================
 
     $stmt = $koneksi->prepare("
 
         SELECT
-
             kebutuhan.id_alat,
 
             SUM(
@@ -258,9 +312,7 @@ try {
         ) kebutuhan
 
         JOIN reservasi r
-
-            ON r.id_reservasi =
-                kebutuhan.id_reservasi
+            ON r.id_reservasi = kebutuhan.id_reservasi
 
         LEFT JOIN (
 
@@ -284,9 +336,10 @@ try {
 
             ON x.id_detail = kebutuhan.id_detail
 
-           AND x.id_alat = kebutuhan.id_alat
+            AND x.id_alat = kebutuhan.id_alat
 
         WHERE r.status_reservasi IN (
+            'menunggu_pembayaran',
             'menunggu_persetujuan',
             'confirmed',
             'diambil',
@@ -343,7 +396,6 @@ try {
     while ($row = $komposisi->fetch_assoc()) {
 
         $idPaket = (int) $row['id_paket'];
-
         $jumlah = (int) $row['jumlah'];
 
         $kapasitas = $jumlah > 0
@@ -370,11 +422,13 @@ try {
 
 } catch (mysqli_sql_exception $e) {
 
-    error_log($e->getMessage());
+    error_log(
+        'CAMPORA stok katalog: ' . $e->getMessage()
+    );
 }
 
 // ==================================================
-// JUMLAH KATALOG
+// JUMLAH PRODUK
 // ==================================================
 
 $totalAlat = 0;
@@ -383,11 +437,8 @@ $totalPaket = 0;
 foreach ($items as $item) {
 
     if ($item['jenis_reservasi'] === 'alat') {
-
         $totalAlat++;
-
     } else {
-
         $totalPaket++;
     }
 }
@@ -399,26 +450,25 @@ $cartToken = $role === 'user'
 ?>
 
 <!doctype html>
-
 <html lang="id">
 
 <head>
 
     <meta charset="utf-8">
 
-    <meta
-        name="viewport"
-        content="width=device-width, initial-scale=1"
-    >
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1">
 
-    <meta
-        name="theme-color"
-        content="#142030"
-    >
+    <meta name="theme-color"
+          content="#142030">
 
     <title>Katalog Alat Camping | CAMPORA</title>
 
     <style>
+
+        /* ==========================================
+           GLOBAL
+        ========================================== */
 
         :root {
 
@@ -447,6 +497,7 @@ $cartToken = $role === 'user'
 
         html {
             scroll-behavior: smooth;
+            scroll-padding-top: 105px;
         }
 
         body {
@@ -489,6 +540,7 @@ $cartToken = $role === 'user'
         }
 
         :focus-visible {
+
             outline: 3px solid #a93168;
             outline-offset: 4px;
         }
@@ -504,7 +556,7 @@ $cartToken = $role === 'user'
         }
 
         /* ==========================================
-           HEADER
+           HEADER KATALOG
         ========================================== */
 
         .catalog-header {
@@ -533,12 +585,14 @@ $cartToken = $role === 'user'
             z-index: -1;
 
             background:
+
                 linear-gradient(
                     90deg,
                     #142030f5,
                     #142030d9 50%,
                     #14203066
                 ),
+
                 url("../assets/img/hero-campora.png")
                 center 55% / cover no-repeat;
         }
@@ -546,7 +600,6 @@ $cartToken = $role === 'user'
         .catalog-heading {
 
             padding-top: 46px;
-
             max-width: 740px;
         }
 
@@ -578,8 +631,8 @@ $cartToken = $role === 'user'
             );
 
             line-height: 1.1;
-
             font-weight: 850;
+
             letter-spacing: -.045em;
         }
 
@@ -594,7 +647,6 @@ $cartToken = $role === 'user'
             color: #e0e5eb;
 
             font-size: 16px;
-
             max-width: 570px;
         }
 
@@ -610,7 +662,7 @@ $cartToken = $role === 'user'
         }
 
         /* ==========================================
-           FILTER DAN PENCARIAN
+           FILTER PANEL
         ========================================== */
 
         .filter-panel {
@@ -662,6 +714,8 @@ $cartToken = $role === 'user'
         .filter-select {
 
             width: 100%;
+            min-width: 0;
+
             height: 47px;
 
             border: 1px solid #d9cdc2;
@@ -674,6 +728,7 @@ $cartToken = $role === 'user'
         }
 
         .search-box input {
+
             padding: 10px 14px 10px 46px;
         }
 
@@ -697,11 +752,11 @@ $cartToken = $role === 'user'
             align-items: center;
             justify-content: space-between;
 
+            flex-wrap: wrap;
+
             gap: 15px;
 
             margin-top: 20px;
-
-            flex-wrap: wrap;
         }
 
         .filters {
@@ -740,6 +795,7 @@ $cartToken = $role === 'user'
 
             color: #ffffff;
             background: var(--plum);
+
             border-color: var(--plum);
         }
 
@@ -762,12 +818,15 @@ $cartToken = $role === 'user'
 
         .filters button[aria-pressed="true"]
         .filter-count {
+
             background: #ffffff25;
         }
 
         .reset-filter {
 
             border: 0;
+
+            padding: 5px 0;
 
             color: var(--plum);
             background: transparent;
@@ -839,7 +898,7 @@ $cartToken = $role === 'user'
         }
 
         /* ==========================================
-           CARD KATALOG
+           GRID KATALOG
         ========================================== */
 
         .catalog-grid {
@@ -869,18 +928,26 @@ $cartToken = $role === 'user'
             box-shadow: var(--clay);
 
             transition:
+
                 transform .2s ease,
                 box-shadow .2s ease;
         }
 
-        .gear-card:hover {
+        @media (hover: hover) {
 
-            transform: translateY(-4px);
+            .gear-card:hover {
 
-            box-shadow:
-                inset 1px 2px 2px #ffffffde,
-                0 13px 24px #43293d1c;
+                transform: translateY(-4px);
+
+                box-shadow:
+                    inset 1px 2px 2px #ffffffde,
+                    0 13px 24px #43293d1c;
+            }
         }
+
+        /* ==========================================
+           FOTO / IKON PRODUK
+        ========================================== */
 
         .gear-art {
 
@@ -889,7 +956,8 @@ $cartToken = $role === 'user'
             display: grid;
             place-items: center;
 
-            min-height: 185px;
+            width: 100%;
+            aspect-ratio: 16 / 10;
 
             overflow: hidden;
 
@@ -920,14 +988,37 @@ $cartToken = $role === 'user'
             );
         }
 
+        .gear-photo {
+
+            position: absolute;
+            inset: 0;
+
+            display: block;
+
+            width: 100%;
+            height: 100%;
+
+            object-fit: cover;
+
+            transition: transform .3s ease;
+        }
+
+        @media (hover: hover) {
+
+            .gear-card:hover .gear-photo {
+                transform: scale(1.05);
+            }
+        }
+
         .gear-icon {
 
             font-size: 77px;
 
-            filter:
-                drop-shadow(
-                    0 9px 5px #43293d25
-                );
+            line-height: 1;
+
+            filter: drop-shadow(
+                0 9px 5px #43293d25
+            );
         }
 
         .gear-type {
@@ -937,16 +1028,54 @@ $cartToken = $role === 'user'
             top: 12px;
             left: 12px;
 
+            z-index: 2;
+
             padding: 5px 10px;
 
             border-radius: 999px;
 
             color: var(--plum);
-            background: #fff8f1e8;
+            background: #fff8f1ed;
 
             font-size: 10px;
             font-weight: 800;
         }
+
+        /* ==========================================
+           INDIKATOR LIHAT DETAIL
+        ========================================== */
+
+        .gear-expand {
+
+            position: absolute;
+
+            right: 12px;
+            bottom: 12px;
+
+            z-index: 2;
+
+            display: grid;
+            place-items: center;
+
+            width: 32px;
+            height: 32px;
+
+            border: 1px solid #ffffff80;
+            border-radius: 50%;
+
+            color: var(--plum);
+            background: #fff8f1ed;
+        }
+
+        .gear-expand svg {
+
+            width: 16px;
+            height: 16px;
+        }
+
+        /* ==========================================
+           INFORMASI PRODUK
+        ========================================== */
 
         .gear-info {
 
@@ -957,10 +1086,14 @@ $cartToken = $role === 'user'
 
         .gear-category {
 
+            display: block;
+
             color: var(--plum);
 
             font-size: 12px;
             font-weight: 750;
+
+            overflow-wrap: anywhere;
         }
 
         .gear-info h2 {
@@ -973,6 +1106,8 @@ $cartToken = $role === 'user'
             letter-spacing: -.025em;
 
             line-height: 1.35;
+
+            overflow-wrap: anywhere;
         }
 
         .gear-description {
@@ -1024,6 +1159,8 @@ $cartToken = $role === 'user'
             width: 6px;
             height: 6px;
 
+            flex-shrink: 0;
+
             border-radius: 50%;
 
             background: currentColor;
@@ -1042,7 +1179,7 @@ $cartToken = $role === 'user'
         }
 
         /* ==========================================
-           HARGA DAN TOMBOL KERANJANG
+           HARGA DAN KERANJANG
         ========================================== */
 
         .gear-bottom {
@@ -1103,6 +1240,7 @@ $cartToken = $role === 'user'
             );
 
             box-shadow:
+
                 inset 0 2px 2px #ffc4d6,
                 inset 0 -2px 3px #9b31594d,
                 0 4px 10px #73255322;
@@ -1111,15 +1249,18 @@ $cartToken = $role === 'user'
             font-weight: 800;
 
             transition:
+
                 filter .2s ease,
                 transform .2s ease;
         }
 
         .cart-button:hover {
+
             filter: brightness(1.06);
         }
 
         .cart-button:active {
+
             transform: scale(.97);
         }
 
@@ -1129,6 +1270,11 @@ $cartToken = $role === 'user'
             height: 17px;
 
             flex-shrink: 0;
+        }
+
+        .mobile-label {
+
+            display: none;
         }
 
         .role-note {
@@ -1157,14 +1303,12 @@ $cartToken = $role === 'user'
         .flash-success {
 
             background: #e2f2e6;
-
             color: #23633b;
         }
 
         .flash-error {
 
             background: #ffe1e5;
-
             color: #9c2848;
         }
 
@@ -1209,7 +1353,6 @@ $cartToken = $role === 'user'
         .empty-state h2 {
 
             font-size: 21px;
-
             font-weight: 800;
         }
 
@@ -1239,7 +1382,7 @@ $cartToken = $role === 'user'
         }
 
         /* ==========================================
-           RESPONSIVE
+           RESPONSIVE TABLET
         ========================================== */
 
         @media (max-width: 900px) {
@@ -1247,7 +1390,9 @@ $cartToken = $role === 'user'
             .catalog-grid {
 
                 grid-template-columns:
-                    repeat(2, minmax(0, 1fr));
+                    repeat(3, minmax(0, 1fr));
+
+                gap: 14px;
             }
 
             .search-row {
@@ -1257,34 +1402,96 @@ $cartToken = $role === 'user'
             }
 
             .search-box {
+
                 grid-column: 1 / -1;
             }
 
             .catalog-heading {
+
                 padding-top: 35px;
             }
+
+            .gear-card {
+
+                padding: 10px;
+
+                border-radius: 18px;
+            }
+
+            .gear-art {
+
+                aspect-ratio: 4 / 3;
+
+                border-radius: 14px;
+            }
+
+            .gear-icon {
+
+                font-size: 55px;
+            }
+
+            .gear-info h2 {
+
+                font-size: 17px;
+            }
+
+            .gear-bottom {
+
+                flex-direction: column;
+                align-items: stretch;
+
+                gap: 10px;
+            }
+
+            .gear-bottom form {
+
+                width: 100%;
+
+                margin: 0;
+            }
+
+            .cart-button {
+
+                width: 100%;
+            }
         }
+
+        /* ==========================================
+           RESPONSIVE HP
+           TETAP TIGA CARD PER BARIS
+        ========================================== */
 
         @media (max-width: 600px) {
 
             .wrap {
+
                 width: calc(100% - 32px);
             }
 
+            .catalog-main.wrap {
+
+                width: calc(100% - 20px);
+            }
+
             .catalog-header {
+
                 padding: 16px 0 38px;
             }
 
             .catalog-heading {
+
                 padding-top: 30px;
             }
 
             .catalog-heading p {
+
                 font-size: 14px;
             }
 
             .catalog-main {
+
                 padding-top: 24px;
+                padding-bottom: 40px;
             }
 
             .filter-panel {
@@ -1295,238 +1502,279 @@ $cartToken = $role === 'user'
             }
 
             .search-row {
+
                 grid-template-columns: 1fr;
+
+                gap: 9px;
             }
 
-            .filters button {
+            .search-box input,
+            .filter-select {
 
-                padding: 8px 11px;
+                height: 43px;
 
                 font-size: 12px;
             }
 
+            .filter-bottom {
+
+                margin-top: 13px;
+
+                gap: 10px;
+            }
+
+            .filters {
+
+                gap: 5px;
+            }
+
+            .filters button {
+
+                padding: 8px 10px;
+
+                gap: 4px;
+
+                font-size: 11px;
+            }
+
+            .filter-count {
+
+                min-width: 18px;
+                height: 18px;
+
+                font-size: 9px;
+            }
+
+            .reset-filter {
+
+                font-size: 11px;
+            }
+
+            .result-count {
+
+                font-size: 11px;
+            }
+
+            .stock-note {
+
+                padding: 10px 12px;
+
+                margin-bottom: 17px;
+
+                font-size: 10px;
+            }
+
+            /* Grid tiga kolom */
+
             .catalog-grid {
 
-                grid-template-columns: 1fr;
+                grid-template-columns:
+                    repeat(3, minmax(0, 1fr));
 
-                gap: 17px;
+                gap: 8px;
+            }
+
+            .gear-card {
+
+                padding: 5px;
+
+                border-radius: 13px;
+            }
+
+            .gear-card:hover {
+
+                transform: none;
             }
 
             .gear-art {
-                min-height: 180px;
+
+                aspect-ratio: 1 / 1;
+
+                border-radius: 10px;
+            }
+
+            .gear-icon {
+
+                font-size: clamp(
+                    30px,
+                    10vw,
+                    48px
+                );
+            }
+
+            .gear-type {
+
+                top: 5px;
+                left: 5px;
+
+                padding: 3px 5px;
+
+                font-size: 8px;
+            }
+
+            .gear-expand {
+
+                right: 5px;
+                bottom: 5px;
+
+                width: 23px;
+                height: 23px;
+            }
+
+            .gear-expand svg {
+
+                width: 12px;
+                height: 12px;
+            }
+
+            .gear-info {
+
+                padding: 9px 3px 5px;
+            }
+
+            .gear-category {
+
+                font-size: 9px;
+                line-height: 1.4;
+
+                overflow-wrap: anywhere;
+            }
+
+            .gear-info h2 {
+
+                font-size: 12px;
+
+                line-height: 1.4;
+
+                letter-spacing: -.02em;
+            }
+
+            /* Deskripsi lengkap tersedia di pop-up */
+
+            .gear-description {
+
+                display: none;
+            }
+
+            .stock-label {
+
+                margin-top: 8px;
+
+                padding: 4px 5px;
+
+                font-size: 9px;
+                line-height: 1.4;
+
+                border-radius: 8px;
+            }
+
+            .stock-label::before {
+
+                display: none;
+            }
+
+            .gear-bottom {
+
+                flex-direction: column;
+                align-items: stretch;
+
+                gap: 7px;
+
+                padding: 5px 3px 3px;
+            }
+
+            .gear-price {
+
+                display: flex;
+                flex-direction: column;
+                align-items: flex-start;
+
+                gap: 0;
+            }
+
+            .gear-price strong {
+
+                font-size: clamp(
+                    10px,
+                    3.2vw,
+                    14px
+                );
+
+                overflow-wrap: anywhere;
+            }
+
+            .gear-price small {
+
+                font-size: 9px;
             }
 
             .gear-bottom form {
-                margin-left: auto;
+
+                width: 100%;
+
+                margin: 0;
+            }
+
+            .cart-button {
+
+                width: 100%;
+
+                min-height: 36px;
+
+                padding: 7px 3px;
+
+                gap: 3px;
+
+                font-size: 10px;
+                line-height: 1.3;
+
+                text-align: center;
+            }
+
+            .cart-button svg {
+
+                width: 12px;
+                height: 12px;
+            }
+
+            .desktop-label {
+
+                display: none;
+            }
+
+            .mobile-label {
+
+                display: inline;
+            }
+
+            .role-note {
+
+                font-size: 9px;
             }
         }
 
         @media (prefers-reduced-motion: reduce) {
 
             html {
+
                 scroll-behavior: auto;
             }
 
             * {
+
                 transition: none !important;
             }
         }
-    /* ==========================================
-   RESPONSIVE KATALOG - 3 CARD PER BARIS
-========================================== */
 
-@media (max-width: 900px) {
-
-    .catalog-grid {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 14px;
-    }
-
-    .gear-card {
-        padding: 10px;
-        border-radius: 18px;
-    }
-
-    .gear-art {
-        min-height: 135px;
-    }
-
-    .gear-icon {
-        font-size: 55px;
-    }
-
-    .gear-info h2 {
-        font-size: 17px;
-    }
-
-    .gear-bottom {
-        flex-direction: column;
-        align-items: stretch;
-        gap: 10px;
-    }
-
-    .gear-bottom form {
-        width: 100%;
-        margin: 0;
-    }
-
-    .cart-button {
-        width: 100%;
-    }
-}
-
-/* ==========================================
-   TAMPILAN HP
-========================================== */
-
-@media (max-width: 600px) {
-
-    .catalog-main.wrap {
-        width: calc(100% - 20px);
-    }
-
-    .catalog-grid {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 8px;
-    }
-
-    .gear-card {
-        padding: 5px;
-        border-radius: 13px;
-    }
-
-    .gear-card:hover {
-        transform: none;
-    }
-
-    .gear-art {
-        min-height: 0;
-        aspect-ratio: 1 / 1;
-        border-radius: 10px;
-    }
-
-    .gear-icon {
-        font-size: clamp(30px, 10vw, 48px);
-    }
-
-    .gear-type {
-        top: 5px;
-        left: 5px;
-        padding: 3px 5px;
-        font-size: 8px;
-    }
-
-    .gear-info {
-        padding: 9px 3px 5px;
-    }
-
-    .gear-category {
-        display: block;
-        font-size: 9px;
-        line-height: 1.4;
-        overflow-wrap: anywhere;
-    }
-
-    .gear-info h2 {
-        font-size: 12px;
-        line-height: 1.4;
-        letter-spacing: -.02em;
-        overflow-wrap: anywhere;
-    }
-
-    /* Deskripsi disembunyikan khusus HP */
-
-    .gear-description {
-        display: none;
-    }
-
-    /* Informasi stok */
-
-    .stock-label {
-        margin-top: 8px;
-        padding: 4px 5px;
-        font-size: 9px;
-        line-height: 1.4;
-        border-radius: 8px;
-    }
-
-    .stock-label::before {
-        display: none;
-    }
-
-    /* Harga */
-
-    .gear-bottom {
-        flex-direction: column;
-        align-items: stretch;
-        gap: 7px;
-        padding: 5px 3px 3px;
-    }
-
-    .gear-price {
-        display: flex;
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 0;
-    }
-
-    .gear-price strong {
-        font-size: clamp(10px, 3.2vw, 14px);
-        overflow-wrap: anywhere;
-    }
-
-    .gear-price small {
-        font-size: 9px;
-    }
-
-    .gear-bottom form {
-        width: 100%;
-        margin: 0;
-    }
-
-    /* Tombol keranjang */
-
-    .cart-button {
-        width: 100%;
-        min-height: 36px;
-        padding: 7px 3px;
-        gap: 3px;
-        font-size: 10px;
-        line-height: 1.3;
-        text-align: center;
-        white-space: normal;
-    }
-
-    .cart-button svg {
-        width: 12px;
-        height: 12px;
-    }
-
-    /* Khusus tombol tambah keranjang user */
-
-    button.cart-button {
-        font-size: 0;
-    }
-
-    button.cart-button::after {
-        content: 'Tambah';
-        font-size: 10px;
-        font-weight: 800;
-    }
-
-    .role-note {
-        font-size: 9px;
-    }
-}
     </style>
 
 </head>
 
 <body id="atas">
 
-<!-- ==============================================
+<!-- ==================================================
      HEADER PUBLIK
-=============================================== -->
+================================================== -->
 
 <header class="catalog-header">
 
@@ -1580,15 +1828,16 @@ $cartToken = $role === 'user'
 
 </header>
 
-<!-- ==============================================
+<!-- ==================================================
      KONTEN KATALOG
-=============================================== -->
+================================================== -->
 
 <main class="wrap catalog-main">
 
     <?php if ($error !== ''): ?>
 
-        <div class="flash flash-error" role="alert">
+        <div class="flash flash-error"
+             role="alert">
 
             <?= camporaText($error) ?>
 
@@ -1599,6 +1848,7 @@ $cartToken = $role === 'user'
     <?php if (is_array($flashKeranjang)): ?>
 
         <div
+
             class="flash <?= (
                 $flashKeranjang['tipe'] ?? ''
             ) === 'success'
@@ -1606,6 +1856,7 @@ $cartToken = $role === 'user'
                 : 'flash-error' ?>"
 
             role="status"
+
         >
 
             <?= camporaText(
@@ -1616,14 +1867,12 @@ $cartToken = $role === 'user'
 
     <?php endif; ?>
 
-    <!-- ==========================================
+    <!-- ==============================================
          FILTER KATALOG
-    =========================================== -->
+    =============================================== -->
 
-    <section
-        class="filter-panel"
-        aria-label="Filter katalog"
-    >
+    <section class="filter-panel"
+             aria-label="Filter katalog">
 
         <div class="search-row">
 
@@ -1632,37 +1881,50 @@ $cartToken = $role === 'user'
             <div class="search-box">
 
                 <svg
+
                     viewBox="0 0 24 24"
+
                     fill="none"
+
                     stroke="currentColor"
+
                     stroke-width="1.8"
+
                     stroke-linecap="round"
+
                     aria-hidden="true"
+
                 >
 
-                    <circle cx="11" cy="11" r="7"/>
+                    <circle cx="11"
+                            cy="11"
+                            r="7"/>
 
                     <path d="m16 16 5 5"/>
 
                 </svg>
 
                 <input
+
                     type="search"
+
                     id="searchInput"
+
                     placeholder="Cari tenda, matras, lampu..."
+
                     aria-label="Cari perlengkapan"
+
                     autocomplete="off"
+
                 >
 
             </div>
 
-            <!-- KATEGORI -->
+            <!-- FILTER KATEGORI -->
 
-            <select
-                id="categoryFilter"
-                class="filter-select"
-                aria-label="Filter kategori"
-            >
+            <select id="categoryFilter"
+                    class="filter-select"
+                    aria-label="Filter kategori">
 
                 <option value="">
 
@@ -1696,13 +1958,11 @@ $cartToken = $role === 'user'
 
             </select>
 
-            <!-- URUTKAN HARGA -->
+            <!-- PENGURUTAN -->
 
-            <select
-                id="sortFilter"
-                class="filter-select"
-                aria-label="Urutkan katalog"
-            >
+            <select id="sortFilter"
+                    class="filter-select"
+                    aria-label="Urutkan katalog">
 
                 <option value="default">
 
@@ -1738,19 +1998,17 @@ $cartToken = $role === 'user'
 
         </div>
 
+        <!-- FILTER JENIS -->
+
         <div class="filter-bottom">
 
-            <div
-                class="filters"
-                role="group"
-                aria-label="Jenis perlengkapan"
-            >
+            <div class="filters"
+                 role="group"
+                 aria-label="Jenis perlengkapan">
 
-                <button
-                    type="button"
-                    data-filter="all"
-                    aria-pressed="true"
-                >
+                <button type="button"
+                        data-filter="all"
+                        aria-pressed="true">
 
                     Semua
 
@@ -1762,11 +2020,9 @@ $cartToken = $role === 'user'
 
                 </button>
 
-                <button
-                    type="button"
-                    data-filter="alat"
-                    aria-pressed="false"
-                >
+                <button type="button"
+                        data-filter="alat"
+                        aria-pressed="false">
 
                     Alat Satuan
 
@@ -1778,11 +2034,9 @@ $cartToken = $role === 'user'
 
                 </button>
 
-                <button
-                    type="button"
-                    data-filter="paket"
-                    aria-pressed="false"
-                >
+                <button type="button"
+                        data-filter="paket"
+                        aria-pressed="false">
 
                     Paket
 
@@ -1796,11 +2050,9 @@ $cartToken = $role === 'user'
 
             </div>
 
-            <button
-                type="button"
-                class="reset-filter"
-                id="resetFilter"
-            >
+            <button type="button"
+                    class="reset-filter"
+                    id="resetFilter">
 
                 Reset Filter
 
@@ -1810,13 +2062,14 @@ $cartToken = $role === 'user'
 
     </section>
 
-    <!-- ==========================================
-         JUMLAH HASIL
-    =========================================== -->
+    <!-- ==============================================
+         JUMLAH PRODUK
+    =============================================== -->
 
     <div class="catalog-info">
 
-        <p class="result-count" aria-live="polite">
+        <p class="result-count"
+           aria-live="polite">
 
             Menampilkan
 
@@ -1838,17 +2091,15 @@ $cartToken = $role === 'user'
 
     </div>
 
-    <!-- INFORMASI STOK -->
+    <!-- INFORMASI STOK DAN DETAIL -->
 
     <div class="stock-note">
 
-        <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            aria-hidden="true"
-        >
+        <svg viewBox="0 0 24 24"
+             fill="none"
+             stroke="currentColor"
+             stroke-width="1.8"
+             aria-hidden="true">
 
             <circle cx="12" cy="12" r="9"/>
 
@@ -1858,11 +2109,11 @@ $cartToken = $role === 'user'
 
         <span>
 
+            Klik produk untuk melihat deskripsi lengkap
+            dan isi paket.
+
             Stok yang ditampilkan merupakan estimasi
             ketersediaan hari ini.
-
-            Alat satuan dan paket menggunakan inventaris
-            yang sama.
 
             Ketersediaan sesuai tanggal penyewaan
             diperiksa kembali saat checkout.
@@ -1871,15 +2122,13 @@ $cartToken = $role === 'user'
 
     </div>
 
-    <!-- ==========================================
-         DAFTAR CARD KATALOG
-    =========================================== -->
+    <!-- ==============================================
+         GRID CARD KATALOG
+    =============================================== -->
 
-    <section
-        class="catalog-grid"
-        id="catalogGrid"
-        aria-label="Daftar perlengkapan"
-    >
+    <section class="catalog-grid"
+             id="catalogGrid"
+             aria-label="Daftar perlengkapan">
 
         <?php foreach ($items as $index => $item): ?>
 
@@ -1895,6 +2144,14 @@ $cartToken = $role === 'user'
 
                 : ($stokAlat[$idItem] ?? 0);
 
+            $foto = camporaFotoProduk(
+                $item,
+                $root,
+                $base
+            );
+
+            $productKey = $jenis . '-' . $idItem;
+
             $searchText = implode(' ', [
 
                 $item['nama'],
@@ -1909,11 +2166,21 @@ $cartToken = $role === 'user'
 
             ?>
 
+            <!-- ======================================
+                 CARD PRODUK
+            ======================================= -->
+
             <article
 
                 class="gear-card"
 
-                data-kind="<?= camporaText($jenis) ?>"
+                data-product-key="<?= camporaText(
+                    $productKey
+                ) ?>"
+
+                data-kind="<?= camporaText(
+                    $jenis
+                ) ?>"
 
                 data-category="<?= camporaText(
                     $item['kategori']
@@ -1937,7 +2204,7 @@ $cartToken = $role === 'user'
 
             >
 
-                <!-- GAMBAR PERLENGKAPAN -->
+                <!-- FOTO PRODUK -->
 
                 <div class="gear-art">
 
@@ -1949,18 +2216,78 @@ $cartToken = $role === 'user'
 
                     </span>
 
+                    <!-- IKON CADANGAN -->
+
                     <span
+
                         class="gear-icon"
+
                         aria-hidden="true"
+
+                        <?= $foto !== ''
+                            ? 'hidden'
+                            : '' ?>
+
                     >
 
                         <?= camporaGearIcon($item) ?>
 
                     </span>
 
+                    <!-- FOTO DARI DATABASE -->
+
+                    <?php if ($foto !== ''): ?>
+
+                        <img
+
+                            class="gear-photo"
+
+                            src="<?= camporaText(
+                                $foto
+                            ) ?>"
+
+                            alt="<?= camporaText(
+                                $item['nama']
+                            ) ?>"
+
+                            loading="lazy"
+
+                        >
+
+                    <?php endif; ?>
+
+                    <!-- INDIKATOR DETAIL -->
+
+                    <span class="gear-expand"
+                          aria-hidden="true">
+
+                        <svg
+
+                            viewBox="0 0 24 24"
+
+                            fill="none"
+
+                            stroke="currentColor"
+
+                            stroke-width="1.8"
+
+                            stroke-linecap="round"
+
+                            stroke-linejoin="round"
+
+                        >
+
+                            <path d="M8 3H3v5M16 3h5v5M21 16v5h-5M3 16v5h5"/>
+
+                        </svg>
+
+                    </span>
+
                 </div>
 
-                <!-- INFORMASI PERLENGKAPAN -->
+                <!-- ==================================
+                     INFORMASI PRODUK
+                =================================== -->
 
                 <div class="gear-info">
 
@@ -1972,7 +2299,7 @@ $cartToken = $role === 'user'
 
                     </span>
 
-                    <h2>
+                    <h2 class="gear-title">
 
                         <?= camporaText(
                             $item['nama']
@@ -1983,19 +2310,25 @@ $cartToken = $role === 'user'
                     <p class="gear-description">
 
                         <?= camporaText(
+
                             $item['deskripsi']
+
                             ?: 'Perlengkapan camping CAMPORA.'
+
                         ) ?>
 
                     </p>
 
-                    <!-- STOK -->
+                    <!-- Tombol Lihat Detail ditambahkan
+                         oleh komponen detail-produk.php -->
+
+                    <!-- INFORMASI STOK -->
 
                     <?php if (!$stokTersedia): ?>
 
                         <span class="stock-label unknown">
 
-                            Stok belum tersedia informasinya
+                            Stok belum dapat ditampilkan
 
                         </span>
 
@@ -2025,7 +2358,9 @@ $cartToken = $role === 'user'
 
                 </div>
 
-                <!-- HARGA DAN KERANJANG -->
+                <!-- ==================================
+                     HARGA DAN TOMBOL KERANJANG
+                =================================== -->
 
                 <div class="gear-bottom">
 
@@ -2045,89 +2380,131 @@ $cartToken = $role === 'user'
 
                     <?php if ($role === 'user'): ?>
 
+                        <!-- FORM TAMBAH KERANJANG -->
+
                         <form
 
                             action="<?= camporaText(
+
                                 $base
+
                                 . '/user/keranjang/tambah.php'
+
                             ) ?>"
 
                             method="POST"
 
+                            class="cart-form"
+
                         >
 
                             <input
+
                                 type="hidden"
+
                                 name="token"
+
                                 value="<?= camporaText(
                                     $cartToken
                                 ) ?>"
+
                             >
 
                             <input
+
                                 type="hidden"
+
                                 name="jenis"
+
                                 value="<?= camporaText(
                                     $jenis
                                 ) ?>"
+
                             >
 
                             <input
+
                                 type="hidden"
+
                                 name="id_item"
+
                                 value="<?= $idItem ?>"
+
                             >
 
                             <input
+
                                 type="hidden"
+
                                 name="jumlah"
+
                                 value="1"
+
                             >
 
                             <input
+
                                 type="hidden"
+
                                 name="asal"
+
                                 value="katalog"
+
                             >
 
                             <button
+
                                 type="submit"
+
                                 class="cart-button"
 
                                 aria-label="Tambahkan <?= camporaText(
                                     $item['nama']
                                 ) ?> ke keranjang"
+
                             >
 
                                 <svg
+
                                     viewBox="0 0 24 24"
+
                                     fill="none"
+
                                     stroke="currentColor"
+
                                     stroke-width="1.8"
+
                                     stroke-linecap="round"
+
                                     stroke-linejoin="round"
+
                                     aria-hidden="true"
+
                                 >
 
-                                    <circle
-                                        cx="9"
-                                        cy="21"
-                                        r="1"
-                                    />
+                                    <circle cx="9"
+                                            cy="21"
+                                            r="1"/>
 
-                                    <circle
-                                        cx="19"
-                                        cy="21"
-                                        r="1"
-                                    />
+                                    <circle cx="19"
+                                            cy="21"
+                                            r="1"/>
 
-                                    <path
-                                        d="M2 3h3l3 13h11l3-10H6"
-                                    />
+                                    <path d="M2 3h3l3 13h11l3-10H6"/>
 
                                 </svg>
 
-                                Tambah ke Keranjang
+                                <span class="desktop-label">
+
+                                    Tambah ke Keranjang
+
+                                </span>
+
+                                <span class="mobile-label">
+
+                                    Tambah
+
+                                </span>
 
                             </button>
 
@@ -2135,21 +2512,37 @@ $cartToken = $role === 'user'
 
                     <?php elseif ($user === null): ?>
 
+                        <!-- BELUM LOGIN -->
+
                         <a
 
                             class="cart-button"
 
                             href="<?= camporaText(
+
                                 $base . '/auth/login.php'
+
                             ) ?>"
 
                         >
 
-                            Masuk untuk Menyewa
+                            <span class="desktop-label">
+
+                                Masuk untuk Menyewa
+
+                            </span>
+
+                            <span class="mobile-label">
+
+                                Masuk
+
+                            </span>
 
                         </a>
 
                     <?php else: ?>
+
+                        <!-- ADMIN DAN STAFF -->
 
                         <span class="role-note">
 
@@ -2167,26 +2560,30 @@ $cartToken = $role === 'user'
 
     </section>
 
-    <!-- ==========================================
-         JIKA HASIL PENCARIAN KOSONG
-    =========================================== -->
+    <!-- ==============================================
+         EMPTY STATE
+    =============================================== -->
 
-    <div
-        class="empty-state"
-        id="emptyState"
-
-        <?= count($items) > 0 ? 'hidden' : '' ?>
-    >
+    <div class="empty-state"
+         id="emptyState"
+         <?= count($items) > 0 ? 'hidden' : '' ?>>
 
         <div class="empty-icon">
 
             <svg
+
                 viewBox="0 0 24 24"
+
                 fill="none"
+
                 stroke="currentColor"
+
                 stroke-width="1.7"
+
                 stroke-linecap="round"
+
                 aria-hidden="true"
+
             >
 
                 <circle cx="10" cy="10" r="6"/>
@@ -2212,10 +2609,8 @@ $cartToken = $role === 'user'
 
         </p>
 
-        <button
-            type="button"
-            id="emptyReset"
-        >
+        <button type="button"
+                id="emptyReset">
 
             Tampilkan Semua
 
@@ -2225,9 +2620,9 @@ $cartToken = $role === 'user'
 
 </main>
 
-<!-- ==============================================
+<!-- ==================================================
      FOOTER PUBLIK
-=============================================== -->
+================================================== -->
 
 <?php
 
@@ -2235,9 +2630,15 @@ require $root . '/includes/publik/footer.php';
 
 ?>
 
+<!-- ==================================================
+     JAVASCRIPT KATALOG
+================================================== -->
+
 <script>
 
 (() => {
+
+    'use strict';
 
     const searchInput =
         document.getElementById('searchInput');
@@ -2264,91 +2665,47 @@ require $root . '/includes/publik/footer.php';
         document.getElementById('emptyReset');
 
     const filterButtons = Array.from(
-        document.querySelectorAll('[data-filter]')
+
+        document.querySelectorAll(
+            '.filters [data-filter]'
+        )
+
     );
 
     const cards = Array.from(
-        catalogGrid.querySelectorAll('.gear-card')
+
+        catalogGrid.querySelectorAll(
+            '.gear-card'
+        )
+
     );
 
     let activeFilter = 'all';
 
     // ==============================================
-    // FILTER DAN PENCARIAN
-    // ==============================================
-
-    function updateCatalog() {
-
-        const keyword = searchInput.value
-            .trim()
-            .toLocaleLowerCase('id-ID');
-
-        const category = categoryFilter.value;
-
-        let count = 0;
-
-        cards.forEach(card => {
-
-            const searchable = card.dataset.search
-                .toLocaleLowerCase('id-ID');
-
-            const matchSearch =
-                searchable.includes(keyword);
-
-            const matchType =
-                activeFilter === 'all'
-
-                || card.dataset.kind === activeFilter;
-
-            const matchCategory =
-                category === ''
-
-                || card.dataset.category === category;
-
-            const visible =
-
-                matchSearch
-
-                && matchType
-
-                && matchCategory;
-
-            card.hidden = !visible;
-
-            if (visible) {
-                count++;
-            }
-
-        });
-
-        visibleCount.textContent = count;
-
-        emptyState.hidden = count !== 0;
-
-        catalogGrid.hidden = count === 0;
-
-        sortCatalog();
-    }
-
-    // ==============================================
-    // PENGURUTAN
+    // PENGURUTAN KATALOG
     // ==============================================
 
     function sortCatalog() {
 
-        const selectedSort = sortFilter.value;
+        const selectedSort =
+            sortFilter.value;
 
         const sorted = [...cards];
 
         sorted.sort((a, b) => {
 
-            const priceA = Number(a.dataset.price);
+            const priceA =
+                Number(a.dataset.price);
 
-            const priceB = Number(b.dataset.price);
+            const priceB =
+                Number(b.dataset.price);
 
-            const stockA = Number(a.dataset.stock);
+            const stockA =
+                Number(a.dataset.stock);
 
-            const stockB = Number(b.dataset.stock);
+            const stockB =
+                Number(b.dataset.stock);
 
             switch (selectedSort) {
 
@@ -2363,8 +2720,11 @@ require $root . '/includes/publik/footer.php';
                 case 'name':
 
                     return a.dataset.name.localeCompare(
+
                         b.dataset.name,
+
                         'id'
+
                     );
 
                 case 'stock':
@@ -2388,34 +2748,116 @@ require $root . '/includes/publik/footer.php';
     }
 
     // ==============================================
-    // TOMBOL FILTER
+    // PENCARIAN DAN FILTER
+    // ==============================================
+
+    function updateCatalog() {
+
+        const keyword = searchInput.value
+
+            .trim()
+
+            .toLocaleLowerCase('id-ID');
+
+        const category =
+            categoryFilter.value;
+
+        let count = 0;
+
+        cards.forEach(card => {
+
+            const searchable = card.dataset.search
+
+                .toLocaleLowerCase('id-ID');
+
+            const matchSearch =
+
+                searchable.includes(keyword);
+
+            const matchType =
+
+                activeFilter === 'all'
+
+                || card.dataset.kind === activeFilter;
+
+            const matchCategory =
+
+                category === ''
+
+                || card.dataset.category === category;
+
+            const visible =
+
+                matchSearch
+
+                && matchType
+
+                && matchCategory;
+
+            card.hidden = !visible;
+
+            if (visible) {
+
+                count++;
+            }
+
+        });
+
+        visibleCount.textContent = count;
+
+        emptyState.hidden = count !== 0;
+
+        catalogGrid.hidden = count === 0;
+
+        sortCatalog();
+    }
+
+    // ==============================================
+    // STATUS TOMBOL FILTER
+    // ==============================================
+
+    function updateFilterButtons() {
+
+        filterButtons.forEach(button => {
+
+            button.setAttribute(
+
+                'aria-pressed',
+
+                String(
+                    button.dataset.filter
+                    === activeFilter
+                )
+
+            );
+
+        });
+    }
+
+    // ==============================================
+    // FILTER ALAT DAN PAKET
     // ==============================================
 
     filterButtons.forEach(button => {
 
         button.addEventListener('click', () => {
 
-            activeFilter = button.dataset.filter;
+            activeFilter =
+                button.dataset.filter;
 
             categoryFilter.value = '';
 
-            filterButtons.forEach(item => {
-
-                item.setAttribute(
-
-                    'aria-pressed',
-
-                    String(item === button)
-
-                );
-
-            });
+            updateFilterButtons();
 
             updateCatalog();
 
         });
 
     });
+
+    // ==============================================
+    // PENCARIAN
+    // ==============================================
 
     searchInput.addEventListener(
 
@@ -2425,13 +2867,18 @@ require $root . '/includes/publik/footer.php';
 
     );
 
+    // ==============================================
+    // FILTER KATEGORI
+    // ==============================================
+
     categoryFilter.addEventListener(
 
         'change',
 
         () => {
 
-            const category = categoryFilter.value;
+            const category =
+                categoryFilter.value;
 
             if (category === '') {
 
@@ -2440,30 +2887,23 @@ require $root . '/includes/publik/footer.php';
             } else {
 
                 activeFilter = category === 'Paket'
+
                     ? 'paket'
+
                     : 'alat';
             }
 
-            filterButtons.forEach(button => {
-
-                button.setAttribute(
-
-                    'aria-pressed',
-
-                    String(
-                        button.dataset.filter
-                        === activeFilter
-                    )
-
-                );
-
-            });
+            updateFilterButtons();
 
             updateCatalog();
 
         }
 
     );
+
+    // ==============================================
+    // PENGURUTAN
+    // ==============================================
 
     sortFilter.addEventListener(
 
@@ -2487,22 +2927,9 @@ require $root . '/includes/publik/footer.php';
 
         activeFilter = 'all';
 
-        filterButtons.forEach(button => {
-
-            button.setAttribute(
-
-                'aria-pressed',
-
-                String(
-                    button.dataset.filter === 'all'
-                )
-
-            );
-
-        });
+        updateFilterButtons();
 
         updateCatalog();
-
     }
 
     resetFilter.addEventListener(
@@ -2521,11 +2948,72 @@ require $root . '/includes/publik/footer.php';
 
     );
 
+    // ==============================================
+    // FOTO GAGAL DIMUAT
+    // ==============================================
+
+    document.querySelectorAll(
+
+        '.gear-photo'
+
+    ).forEach(image => {
+
+        function useFallback() {
+
+            image.hidden = true;
+
+            const icon = image
+
+                .closest('.gear-art')
+
+                ?.querySelector('.gear-icon');
+
+            if (icon) {
+
+                icon.hidden = false;
+            }
+        }
+
+        image.addEventListener(
+
+            'error',
+
+            useFallback
+
+        );
+
+        if (
+
+            image.complete
+
+            && image.naturalWidth === 0
+
+        ) {
+
+            useFallback();
+        }
+
+    });
+
+    // ==============================================
+    // INISIALISASI
+    // ==============================================
+
     updateCatalog();
 
 })();
 
 </script>
+
+<!-- ==================================================
+     POP-UP DETAIL PRODUK
+================================================== -->
+
+<?php
+
+require_once $root . '/includes/publik/detail-produk.php';
+
+?>
 
 </body>
 

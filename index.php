@@ -2074,6 +2074,12 @@ require __DIR__ . '/includes/publik/footer.php';
 })();
 
 </script>
+<?php
+require_once __DIR__
+    . '/includes/publik/detail-produk.php';
+?>
 
+</body>
+</html>
 </body>
 </html>
