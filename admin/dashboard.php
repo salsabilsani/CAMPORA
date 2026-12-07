@@ -370,6 +370,8 @@ try {
 // RINGKASAN KEUANGAN
 // ==================================================
 
+$akhirKeuangan = $sekarang->modify('tomorrow')->format('Y-m-d 00:00:00');
+
 try {
     $stmt = $koneksi->prepare("
         SELECT
@@ -378,15 +380,31 @@ try {
                 SELECT COALESCE(SUM(nominal), 0)
                 FROM pembayaran
                 WHERE status_pembayaran = 'berhasil'
-                AND dibayar_pada BETWEEN ? AND ?
+                AND dibayar_pada >= ? AND dibayar_pada < ?
             ) AS pembayaran,
 
             (
                 SELECT COALESCE(SUM(nominal), 0)
                 FROM refund
                 WHERE status_refund = 'berhasil'
-                AND diselesaikan_pada BETWEEN ? AND ?
+                AND diselesaikan_pada >= ? AND diselesaikan_pada < ?
             ) AS refund_selesai,
+
+            (
+                SELECT COALESCE(SUM(nominal), 0)
+                FROM penggantian
+                WHERE bentuk_penggantian = 'uang'
+                AND status_penggantian = 'selesai'
+                AND diselesaikan_pada >= ? AND diselesaikan_pada < ?
+            ) AS ganti_rugi,
+
+            (
+                SELECT COUNT(*)
+                FROM penggantian
+                WHERE bentuk_penggantian = 'uang'
+                AND status_penggantian = 'selesai'
+                AND diselesaikan_pada IS NULL
+            ) AS ganti_rugi_tanpa_tanggal,
 
             (
                 SELECT COALESCE(SUM(nominal), 0)
@@ -403,11 +421,10 @@ try {
     ");
 
     $stmt->bind_param(
-        'ssss',
-        $mulai,
-        $sampai,
-        $mulai,
-        $sampai
+        'ssssss',
+        $mulai, $akhirKeuangan,
+        $mulai, $akhirKeuangan,
+        $mulai, $akhirKeuangan
     );
 
     $stmt->execute();
@@ -418,6 +435,7 @@ try {
 
     $pemasukan =
         (int) $keuangan['pembayaran']
+        + (int) $keuangan['ganti_rugi']
         - (int) $keuangan['refund_selesai'];
 
 } catch (mysqli_sql_exception $error) {
@@ -606,7 +624,7 @@ try {
 
         .finance-grid {
             grid-template-columns:
-                repeat(4, minmax(0, 1fr));
+                repeat(5, minmax(0, 1fr));
 
             margin-top: 20px;
         }
@@ -999,6 +1017,13 @@ try {
                     <small>Periode terpilih</small>
                 </a>
 
+                <a class="finance-card"
+                   href="<?= $escape($laporanUrl) ?>#judul-ganti-rugi">
+                    <span>Ganti rugi diterima</span>
+                    <strong><?= $rupiah($keuangan['ganti_rugi']) ?></strong>
+                    <small>Kerusakan / kehilangan · uang selesai</small>
+                </a>
+
                 <a
                     class="finance-card"
                     href="<?= $escape($laporanUrl) ?>#judul-rekap"
@@ -1040,16 +1065,16 @@ try {
                     </strong>
 
                     <small>
-                        Pembayaran dikurangi refund berhasil
+                        Pembayaran + ganti rugi − refund berhasil
                     </small>
                 </a>
 
             </div>
 
             <p class="keterangan">
-                QRIS simulasi. Penerimaan bersih bukan laba
-                dan belum mencakup denda, penggantian,
-                atau biaya operasional.
+                Penerimaan simulasi, bukan laba. Ganti rugi hanya mencakup
+                penggantian uang yang sudah selesai. Denda keterlambatan
+                dan biaya operasional belum diperhitungkan.
             </p>
 
             <?php if (
@@ -1063,6 +1088,14 @@ try {
                     Data tersebut belum masuk rekap periode.
                 </p>
 
+            <?php endif; ?>
+
+            <?php if ((int) $keuangan['ganti_rugi_tanpa_tanggal'] > 0): ?>
+                <p class="dashboard-error">
+                    Ada <?= (int) $keuangan['ganti_rugi_tanpa_tanggal'] ?>
+                    ganti rugi uang selesai tanpa tanggal penyelesaian.
+                    Data tersebut belum masuk rekap periode.
+                </p>
             <?php endif; ?>
 
             <a

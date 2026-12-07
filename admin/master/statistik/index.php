@@ -225,6 +225,7 @@ while ($kursor <= $batasKelompok) {
         ),
         'pesanan' => 0,
         'pembayaran' => 0,
+        'ganti_rugi' => 0,
         'refund' => 0,
     ];
 
@@ -236,6 +237,9 @@ while ($kursor <= $batasKelompok) {
 $totalPesanan = 0;
 $totalPembayaran = 0;
 $totalRefund = 0;
+$totalGantiRugi = 0;
+$rincianGantiRugi = [];
+$gantiRugiTanpaTanggal = 0;
 
 $refundPending = 0;
 $jumlahRefundPending = 0;
@@ -382,6 +386,52 @@ try {
         $totalPembayaran += $nominal;
     }
 
+    // Ganti rugi uang selesai, berdasarkan tanggal penyelesaian.
+    $gantiRugiPerPeriode = stQuery(
+        $koneksi,
+        "SELECT DATE_FORMAT(diselesaikan_pada, '$formatSql') AS periode,
+                SUM(nominal) AS nominal
+         FROM penggantian
+         WHERE bentuk_penggantian = 'uang'
+           AND status_penggantian = 'selesai'
+           AND diselesaikan_pada >= ? AND diselesaikan_pada < ?
+         GROUP BY periode ORDER BY periode",
+        $awalSql, $akhirSql
+    );
+
+    foreach ($gantiRugiPerPeriode as $baris) {
+        $kunci = $baris['periode'];
+        $nominal = (int) $baris['nominal'];
+        if (isset($rekap[$kunci])) {
+            $rekap[$kunci]['ganti_rugi'] = $nominal;
+        }
+        $totalGantiRugi += $nominal;
+    }
+
+    $rincianGantiRugi = stQuery(
+        $koneksi,
+        "SELECT p.id_penggantian, r.kode_booking, a.nama_alat,
+                u.kode_unit, p.jenis_masalah, p.nominal, p.diselesaikan_pada
+         FROM penggantian p
+         JOIN detail_pengembalian dk ON dk.id_detail_kembali = p.id_detail_kembali
+         JOIN reservasi r ON r.id_reservasi = dk.id_reservasi
+         JOIN alokasi_unit au ON au.id_alokasi = dk.id_alokasi
+         JOIN unit_alat u ON u.id_unit = au.id_unit
+         JOIN alat a ON a.id_alat = u.id_alat
+         WHERE p.bentuk_penggantian = 'uang'
+           AND p.status_penggantian = 'selesai'
+           AND p.diselesaikan_pada >= ? AND p.diselesaikan_pada < ?
+         ORDER BY p.diselesaikan_pada DESC, p.id_penggantian DESC",
+        $awalSql, $akhirSql
+    );
+
+    $gantiRugiTanpaTanggal = (int) $koneksi->query("
+        SELECT COUNT(*) AS jumlah FROM penggantian
+        WHERE bentuk_penggantian = 'uang'
+          AND status_penggantian = 'selesai'
+          AND diselesaikan_pada IS NULL
+    ")->fetch_assoc()['jumlah'];
+
     // Hanya refund berhasil yang menjadi pengeluaran.
     // Tanggal menggunakan waktu penyelesaian refund.
 
@@ -520,7 +570,7 @@ try {
     $transaksiAktif = false;
 
     $penerimaanBersih =
-        $totalPembayaran - $totalRefund;
+        $totalPembayaran + $totalGantiRugi - $totalRefund;
 
 } catch (Throwable $e) {
 
@@ -703,7 +753,7 @@ $skalaPesanan = max(1, $maksPesanan);
             display: grid;
 
             grid-template-columns:
-                repeat(5, minmax(0, 1fr));
+                repeat(3, minmax(0, 1fr));
 
             gap: 12px;
             margin-bottom: 24px;
@@ -1208,6 +1258,13 @@ $skalaPesanan = max(1, $maksPesanan);
             </article>
 
             <article class="st-card">
+                <h2>Ganti rugi diterima</h2>
+                <strong class="st-value"><?= stRupiah($totalGantiRugi) ?></strong>
+                <p>Penggantian uang selesai pada periode terpilih.</p>
+                <p><a href="#judul-ganti-rugi" style="color:#732553;font-weight:700">Lihat rincian →</a></p>
+            </article>
+
+            <article class="st-card">
 
                 <h2>Refund berhasil</h2>
 
@@ -1259,7 +1316,7 @@ $skalaPesanan = max(1, $maksPesanan);
                 </strong>
 
                 <p>
-                    Pembayaran dikurangi refund berhasil.
+                    Pembayaran + ganti rugi − refund berhasil.
                     Bukan laba.
                 </p>
 
@@ -1279,6 +1336,13 @@ $skalaPesanan = max(1, $maksPesanan);
 
             </div>
 
+        <?php endif; ?>
+
+        <?php if ($gantiRugiTanpaTanggal > 0): ?>
+            <div class="st-alert error" role="alert">
+                Ada <?= stAngka($gantiRugiTanpaTanggal) ?> ganti rugi uang selesai
+                tanpa tanggal penyelesaian. Data belum masuk rekap periode.
+            </div>
         <?php endif; ?>
 
         <!-- GRAFIK PERKEMBANGAN PESANAN -->
@@ -1593,16 +1657,14 @@ $skalaPesanan = max(1, $maksPesanan);
             <div class="st-panel-head">
 
                 <h2 id="judul-rekap">
-                    Rekap pembayaran
+                    Rekap keuangan
                 </h2>
 
                 <p class="st-note">
 
-                    Pembayaran masuk dan refund berhasil
-                    dikelompokkan per
-                    <?= stEscape($namaKelompok) ?>
-                    sesuai tanggal pembayaran dan
-                    penyelesaian refund.
+                    Pembayaran masuk, ganti rugi uang selesai, dan refund berhasil
+                    dikelompokkan per <?= stEscape($namaKelompok) ?> berdasarkan
+                    tanggal pembayaran atau penyelesaian masing-masing.
 
                     Refund menunggu tidak dikurangkan.
 
@@ -1628,6 +1690,8 @@ $skalaPesanan = max(1, $maksPesanan);
                                 Pembayaran masuk
                             </th>
 
+                            <th scope="col" class="angka">Ganti rugi diterima</th>
+
                             <th scope="col" class="angka">
                                 Refund berhasil
                             </th>
@@ -1648,6 +1712,7 @@ $skalaPesanan = max(1, $maksPesanan);
 
                             $bersih =
                                 $baris['pembayaran']
+                                + $baris['ganti_rugi']
                                 - $baris['refund'];
 
                             ?>
@@ -1661,6 +1726,8 @@ $skalaPesanan = max(1, $maksPesanan);
                                 <td class="angka">
                                     <?= stRupiah($baris['pembayaran']) ?>
                                 </td>
+
+                                <td class="angka"><?= stRupiah($baris['ganti_rugi']) ?></td>
 
                                 <td class="angka">
                                     <?= stRupiah($baris['refund']) ?>
@@ -1690,6 +1757,8 @@ $skalaPesanan = max(1, $maksPesanan);
                                 <?= stRupiah($totalPembayaran) ?>
                             </td>
 
+                            <td class="angka"><?= stRupiah($totalGantiRugi) ?></td>
+
                             <td class="angka">
                                 <?= stRupiah($totalRefund) ?>
                             </td>
@@ -1715,15 +1784,17 @@ $skalaPesanan = max(1, $maksPesanan);
                 <?php if (
                     $totalPembayaran === 0
                     && $totalRefund === 0
+                    && $totalGantiRugi === 0
                 ): ?>
 
-                    Tidak ada pembayaran atau refund
+                    Tidak ada pembayaran, ganti rugi, atau refund
                     dalam periode ini.
 
                 <?php endif; ?>
 
-                Penerimaan bersih bukan laba dan
-                tidak mencakup denda atau penggantian alat.
+                Penerimaan bersih bukan laba. Hanya ganti rugi dalam bentuk uang
+                yang sudah selesai dihitung. Denda keterlambatan dan biaya
+                operasional belum diperhitungkan.
 
                 Refund pada periode ini dapat berasal
                 dari pembayaran periode sebelumnya.
@@ -1737,6 +1808,45 @@ $skalaPesanan = max(1, $maksPesanan);
 
             </p>
 
+        </section>
+
+        <!-- RINCIAN GANTI RUGI -->
+        <section class="st-panel" aria-labelledby="judul-ganti-rugi">
+            <div class="st-panel-head">
+                <h2 id="judul-ganti-rugi">Rincian ganti rugi kerusakan / kehilangan</h2>
+                <p class="st-note">Penggantian uang berstatus selesai pada periode terpilih.</p>
+            </div>
+            <div class="st-table-scroll">
+                <table class="st-table">
+                    <thead><tr>
+                        <th scope="col">Tanggal selesai</th>
+                        <th scope="col">Kode booking</th>
+                        <th scope="col">Alat / unit</th>
+                        <th scope="col">Jenis masalah</th>
+                        <th scope="col" class="angka">Nominal</th>
+                    </tr></thead>
+                    <tbody>
+                    <?php if (!$rincianGantiRugi): ?>
+                        <tr><td colspan="5">Belum ada ganti rugi uang selesai pada periode ini.</td></tr>
+                    <?php else: ?>
+                        <?php foreach ($rincianGantiRugi as $detail): ?>
+                            <tr>
+                                <td><?= stEscape((new DateTimeImmutable($detail['diselesaikan_pada']))->format('d/m/Y H:i')) ?> WIB</td>
+                                <td><?= stEscape($detail['kode_booking']) ?></td>
+                                <td><?= stEscape($detail['nama_alat']) ?><br><small><?= stEscape($detail['kode_unit']) ?></small></td>
+                                <td><?= stEscape(ucfirst($detail['jenis_masalah'])) ?></td>
+                                <td class="angka"><?= stRupiah((int) $detail['nominal']) ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                    </tbody>
+                    <tfoot><tr>
+                        <td colspan="4">Total ganti rugi periode</td>
+                        <td class="angka"><?= stRupiah($totalGantiRugi) ?></td>
+                    </tr></tfoot>
+                </table>
+            </div>
+            <p class="st-table-footnote">Penggantian barang, perbaikan, serta penggantian uang yang belum selesai tidak masuk penerimaan kas.</p>
         </section>
 
     <?php endif; ?>
